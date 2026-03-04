@@ -1,0 +1,169 @@
+---
+title: "TWAP"
+description: "Time-Weighted Average Price conditional order type"
+---
+
+## Overview
+
+TWAP (Time-Weighted Average Price) conditional orders allow for splitting an order into a series of orders that are executed at fixed intervals. This is useful for ensuring that a trade is executed at a specific price, even if the price of the token changes during the trade.
+
+## Data Structure
+
+The TWAP order is defined by the following parameters:
+
+<ParamField path="sellToken" type="IERC20" required>
+  The token to be sold
+</ParamField>
+
+<ParamField path="buyToken" type="IERC20" required>
+  The token to be bought
+</ParamField>
+
+<ParamField path="receiver" type="address" required>
+  The account that should receive the proceeds of the trade
+</ParamField>
+
+<ParamField path="partSellAmount" type="uint256" required>
+  Amount of sellToken to sell in each part. Must be greater than 0.
+</ParamField>
+
+<ParamField path="minPartLimit" type="uint256" required>
+  Maximum price to pay for a unit of buyToken denominated in sellToken. Must be greater than 0.
+</ParamField>
+
+<ParamField path="t0" type="uint256" required>
+  The start time of the TWAP order as a UNIX timestamp. If set to 0, the start time will be retrieved from the context using `composableCow.cabinet(owner, ctx)`. Must be less than `type(uint32).max`.
+</ParamField>
+
+<ParamField path="n" type="uint256" required>
+  The number of parts to split the order into. Must be greater than 1 and less than or equal to `type(uint32).max`.
+</ParamField>
+
+<ParamField path="t" type="uint256" required>
+  The frequency/interval between each part in seconds. Must be greater than 0 and less than or equal to 365 days.
+</ParamField>
+
+<ParamField path="span" type="uint256" required>
+  The duration of validity for each part in seconds. Must be less than or equal to `t`.
+</ParamField>
+
+<ParamField path="appData" type="bytes32" required>
+  The IPFS hash of the appData associated with the order
+</ParamField>
+
+## Function: getTradeableOrder
+
+```solidity
+function getTradeableOrder(
+    address owner,
+    address,
+    bytes32 ctx,
+    bytes calldata staticInput,
+    bytes calldata
+) public view override returns (GPv2Order.Data memory order)
+```
+
+Returns the current tradeable order for the TWAP bundle.
+
+### Parameters
+
+- `owner`: The owner of the conditional order
+- `ctx`: The context of the order (used to retrieve `t0` if set to 0)
+- `staticInput`: ABI-encoded `TWAPOrder.Data` struct
+
+### Returns
+
+- `order`: A `GPv2Order.Data` struct representing the current part of the TWAP order
+
+### Behavior
+
+1. Decodes the `staticInput` into a `TWAPOrder.Data` struct
+2. If `t0` is set to 0, retrieves the start time from `composableCow.cabinet(owner, ctx)`
+3. Generates the order for the current time using `TWAPOrder.orderFor()`
+4. Validates that the order is within the TWAP bundle's validity span
+
+## Error Conditions
+
+### OrderNotValid
+
+The order will revert with `OrderNotValid` in the following cases:
+
+<ResponseField name="same token" type="string">
+  **Error**: `"same token"`
+  
+  **Cause**: `sellToken` and `buyToken` are the same token
+</ResponseField>
+
+<ResponseField name="invalid token" type="string">
+  **Error**: `"invalid token"`
+  
+  **Cause**: Either `sellToken` or `buyToken` is the zero address
+</ResponseField>
+
+<ResponseField name="invalid part sell amount" type="string">
+  **Error**: `"invalid part sell amount"`
+  
+  **Cause**: `partSellAmount` is 0
+</ResponseField>
+
+<ResponseField name="invalid min part limit" type="string">
+  **Error**: `"invalid min part limit"`
+  
+  **Cause**: `minPartLimit` is 0
+</ResponseField>
+
+<ResponseField name="invalid start time" type="string">
+  **Error**: `"invalid start time"`
+  
+  **Cause**: `t0` is greater than or equal to `type(uint32).max`
+</ResponseField>
+
+<ResponseField name="invalid num parts" type="string">
+  **Error**: `"invalid num parts"`
+  
+  **Cause**: `n` is less than or equal to 1, or greater than `type(uint32).max`
+</ResponseField>
+
+<ResponseField name="invalid frequency" type="string">
+  **Error**: `"invalid frequency"`
+  
+  **Cause**: `t` is 0 or greater than 365 days
+</ResponseField>
+
+<ResponseField name="invalid span" type="string">
+  **Error**: `"invalid span"`
+  
+  **Cause**: `span` is greater than `t`
+</ResponseField>
+
+<ResponseField name="not within span" type="string">
+  **Error**: `"not within span"`
+  
+  **Cause**: The current block timestamp is after the order's `validTo` timestamp (order has expired)
+</ResponseField>
+
+## Example Usage
+
+```solidity
+TWAPOrder.Data memory twapData = TWAPOrder.Data({
+    sellToken: IERC20(0x...), // USDC
+    buyToken: IERC20(0x...), // DAI
+    receiver: 0x...,
+    partSellAmount: 1000e6, // 1000 USDC per part
+    minPartLimit: 990e18, // Minimum 990 DAI per part
+    t0: 1640000000, // Start timestamp
+    n: 10, // Split into 10 parts
+    t: 3600, // Execute every hour
+    span: 600, // Each part valid for 10 minutes
+    appData: 0x...
+});
+
+bytes memory staticInput = abi.encode(twapData);
+```
+
+## Notes
+
+- Each part of the TWAP order has a unique `validTo` timestamp, ensuring a unique `orderUid` and preventing duplicate executions
+- CoW Protocol enforces that each `orderUid` is only settled once
+- The order is always a sell order with `partiallyFillable` set to false
+- Zero fees are used for TWAP orders (fees are handled by the protocol)

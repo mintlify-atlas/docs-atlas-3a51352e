@@ -1,0 +1,175 @@
+---
+title: "Stop Loss"
+description: "Oracle-based stop loss conditional order type"
+---
+
+## Overview
+
+The Stop Loss conditional order type allows you to automatically execute a trade when the price of a token falls below a specified strike price. It uses Chainlink-compatible price oracles to monitor token prices and trigger the order when conditions are met.
+
+## Data Structure
+
+The Stop Loss order is defined by the following parameters:
+
+<ParamField path="sellToken" type="IERC20" required>
+  The token to be sold
+</ParamField>
+
+<ParamField path="buyToken" type="IERC20" required>
+  The token to be bought
+</ParamField>
+
+<ParamField path="sellAmount" type="uint256" required>
+  In case of a sell order, the exact amount of tokens the order is willing to sell. In case of a buy order, the maximum amount of tokens it is willing to sell.
+</ParamField>
+
+<ParamField path="buyAmount" type="uint256" required>
+  In case of a sell order, the minimum amount of tokens the order wants to receive. In case of a buy order, the exact amount of tokens it is willing to receive.
+</ParamField>
+
+<ParamField path="appData" type="bytes32" required>
+  The IPFS hash of the appData associated with the order
+</ParamField>
+
+<ParamField path="receiver" type="address" required>
+  The account that should receive the proceeds of the trade
+</ParamField>
+
+<ParamField path="isSellOrder" type="bool" required>
+  Whether this is a sell order (true) or buy order (false)
+</ParamField>
+
+<ParamField path="isPartiallyFillable" type="bool" required>
+  Whether solvers are allowed to only fill a fraction of the order. Useful if the exact sell or buy amount isn't known at time of placement.
+</ParamField>
+
+<ParamField path="validTo" type="uint32" required>
+  The UNIX timestamp before which this order is valid. Provides replay protection to ensure the order executes only once.
+</ParamField>
+
+<ParamField path="sellTokenPriceOracle" type="IAggregatorV3Interface" required>
+  A Chainlink-compatible oracle returning the current sell token price in a given numeraire (e.g., USD)
+</ParamField>
+
+<ParamField path="buyTokenPriceOracle" type="IAggregatorV3Interface" required>
+  A Chainlink-compatible oracle returning the current buy token price in the same numeraire as the sell token oracle
+</ParamField>
+
+<ParamField path="strike" type="int256" required>
+  The exchange rate (denominated in sellToken/buyToken) which triggers the stop loss order if the oracle price falls below this value. Specified with 18 decimals.
+</ParamField>
+
+<ParamField path="maxTimeSinceLastOracleUpdate" type="uint256" required>
+  The maximum time (in seconds) since the last oracle update. If the oracle hasn't been updated within this time, the order will be considered invalid. Should at least exceed both oracles' update intervals.
+</ParamField>
+
+## Function: getTradeableOrder
+
+```solidity
+function getTradeableOrder(
+    address,
+    address,
+    bytes32,
+    bytes calldata staticInput,
+    bytes calldata
+) public view override returns (GPv2Order.Data memory order)
+```
+
+Returns a tradeable order if the strike price condition is met.
+
+### Parameters
+
+- `staticInput`: ABI-encoded `StopLoss.Data` struct
+
+### Returns
+
+- `order`: A `GPv2Order.Data` struct representing the stop loss order
+
+### Behavior
+
+1. Decodes the `staticInput` into a `StopLoss.Data` struct
+2. Validates that the order hasn't expired (`validTo >= block.timestamp`)
+3. Fetches the latest price data from both oracles using `latestRoundData()`
+4. Validates that both prices are positive (valid)
+5. Validates that both oracles have been updated recently (within `maxTimeSinceLastOracleUpdate`)
+6. Scales both prices to 18 decimals for comparison
+7. Calculates the current exchange rate: `basePrice * 10^18 / quotePrice`
+8. Checks if the exchange rate has fallen to or below the strike price
+9. If conditions are met, returns the order with the specified parameters
+
+## Error Conditions
+
+### OrderNotValid
+
+The order will revert with `OrderNotValid` in the following cases:
+
+<ResponseField name="order expired" type="string">
+  **Error**: `"order expired"`
+  
+  **Cause**: The current block timestamp is greater than or equal to `validTo`
+</ResponseField>
+
+<ResponseField name="oracle invalid price" type="string">
+  **Error**: `"oracle invalid price"`
+  
+  **Cause**: Either the sell token or buy token oracle returned a price less than or equal to 0
+</ResponseField>
+
+### PollTryNextBlock
+
+The order will revert with `PollTryNextBlock` (indicating to retry later) in the following cases:
+
+<ResponseField name="oracle stale price" type="string">
+  **Error**: `"oracle stale price"`
+  
+  **Cause**: Either oracle hasn't been updated within `maxTimeSinceLastOracleUpdate` seconds. The watch tower should poll again in the next block.
+</ResponseField>
+
+<ResponseField name="strike not reached" type="string">
+  **Error**: `"strike not reached"`
+  
+  **Cause**: The current exchange rate is still above the strike price. The watch tower should continue polling.
+</ResponseField>
+
+## Example Usage
+
+```solidity
+StopLoss.Data memory stopLossData = StopLoss.Data({
+    sellToken: IERC20(0x...), // GNO
+    buyToken: IERC20(0x...), // USDC
+    sellAmount: 100e18, // 100 GNO
+    buyAmount: 9000e6, // Minimum 9000 USDC
+    appData: 0x...,
+    receiver: 0x...,
+    isSellOrder: true,
+    isPartiallyFillable: false,
+    validTo: 1700000000,
+    sellTokenPriceOracle: IAggregatorV3Interface(0x...), // GNO/USD oracle
+    buyTokenPriceOracle: IAggregatorV3Interface(0x...), // USDC/USD oracle
+    strike: 95e18, // Trigger when GNO falls to $95
+    maxTimeSinceLastOracleUpdate: 3600 // 1 hour
+});
+
+bytes memory staticInput = abi.encode(stopLossData);
+```
+
+## Important Notes
+
+- **Oracle Numeraire**: Both oracles must be denominated in the same quote currency (e.g., both in USD or both in ETH)
+- **Replay Protection**: The `validTo` parameter ensures the order executes only once
+- **Price Scaling**: The contract automatically scales oracle prices to 18 decimals for comparison
+- **Zero Fees**: Stop loss orders use zero fees (fees are handled by the protocol)
+- **Oracle Freshness**: Always set `maxTimeSinceLastOracleUpdate` to be greater than both oracles' update intervals
+
+## Scaling Factor
+
+The contract uses a scaling factor of `10^18` for price calculations:
+
+```solidity
+int256 constant SCALING_FACTOR = 10 ** 18;
+```
+
+The exchange rate is calculated as:
+```solidity
+basePrice * SCALING_FACTOR / quotePrice <= strike
+```

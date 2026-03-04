@@ -1,0 +1,141 @@
+---
+title: "Trade Above Threshold"
+description: "Conditional order that executes when token balance exceeds a threshold"
+---
+
+## Overview
+
+Trade Above Threshold is a conditional order type that automatically triggers a trade whenever the owner's balance of a specified token exceeds a target threshold. When triggered, it sells the entire balance at the current market price with no limit.
+
+## Data Structure
+
+The Trade Above Threshold order is defined by the following parameters:
+
+<ParamField path="sellToken" type="IERC20" required>
+  The token to be sold when the threshold is exceeded
+</ParamField>
+
+<ParamField path="buyToken" type="IERC20" required>
+  The token to be bought
+</ParamField>
+
+<ParamField path="receiver" type="address" required>
+  The account that should receive the proceeds of the trade
+</ParamField>
+
+<ParamField path="validityBucketSeconds" type="uint32" required>
+  The width of the validity bucket in seconds. Orders are bucketed into time windows to ensure consistent `orderUid` values during the bucket period and avoid spamming the orderbook.
+</ParamField>
+
+<ParamField path="threshold" type="uint256" required>
+  The minimum balance of `sellToken` required to trigger the order
+</ParamField>
+
+<ParamField path="appData" type="bytes32" required>
+  Arbitrary data that will be passed to the app when the order is settled
+</ParamField>
+
+## Function: getTradeableOrder
+
+```solidity
+function getTradeableOrder(
+    address owner,
+    address,
+    bytes32,
+    bytes calldata staticInput,
+    bytes calldata
+) public view override returns (GPv2Order.Data memory order)
+```
+
+Returns a tradeable order if the owner's balance of `sellToken` is above the specified threshold.
+
+### Parameters
+
+- `owner`: The owner of the conditional order
+- `staticInput`: ABI-encoded `TradeAboveThreshold.Data` struct
+
+### Returns
+
+- `order`: A `GPv2Order.Data` struct representing the trade above threshold order
+
+### Behavior
+
+1. Decodes the `staticInput` into a `TradeAboveThreshold.Data` struct
+2. Checks the owner's current balance of `sellToken`
+3. Validates that the balance is greater than or equal to the `threshold`
+4. If valid, creates a sell order for the **entire balance**
+5. Sets `buyAmount` to 1 (minimum allowed, as 0 is not permitted)
+6. Uses validity bucketing to ensure consistent order hashes within the bucket period
+7. Returns a market order (sell entire balance for any amount > 1)
+
+## Error Conditions
+
+### PollTryNextBlock
+
+The order will revert with `PollTryNextBlock` in the following case:
+
+<ResponseField name="balance insufficient" type="string">
+  **Error**: `"balance insufficient"`
+  
+  **Cause**: The owner's balance of `sellToken` is less than the `threshold`. The watch tower should continue polling in subsequent blocks.
+</ResponseField>
+
+## Example Usage
+
+```solidity
+TradeAboveThreshold.Data memory thresholdData = TradeAboveThreshold.Data({
+    sellToken: IERC20(0x...), // USDC
+    buyToken: IERC20(0x...), // WETH
+    receiver: 0x...,
+    validityBucketSeconds: 3600, // 1 hour buckets
+    threshold: 10000e6, // Trigger when balance exceeds 10,000 USDC
+    appData: 0x...
+});
+
+bytes memory staticInput = abi.encode(thresholdData);
+```
+
+## Behavior Example
+
+Suppose the threshold is set to 10,000 USDC:
+
+1. **Balance: 5,000 USDC** → No order (below threshold)
+2. **Balance: 15,000 USDC** → Order to sell 15,000 USDC for any amount of WETH
+3. **After settlement** → Balance drops, order won't trigger again until balance exceeds threshold
+
+## Important Notes
+
+- **Market Order**: This creates a market order with `buyAmount = 1`, meaning it will accept any price. Be cautious as this provides no price protection.
+- **Entire Balance**: The order always sells the complete balance of `sellToken`, not just the amount above the threshold
+- **Validity Buckets**: Uses time bucketing to ensure that orders queried shortly after one another result in the same hash, avoiding orderbook spam
+- **Non-Fillable**: Orders are not partially fillable (`partiallyFillable = false`)
+- **Zero Fees**: Trade above threshold orders use zero fees (fees are handled by the protocol)
+- **Continuous Monitoring**: The watch tower continuously polls to check if the balance exceeds the threshold
+
+## Use Cases
+
+1. **Yield Harvesting**: Automatically sell reward tokens when they accumulate above a threshold
+2. **Treasury Management**: Convert excess stablecoins to other assets when reserves grow too large
+3. **Automated Rebalancing**: Sell tokens that exceed target allocation percentages
+4. **Automated Sweeping**: Periodically convert accumulated fees or payments to a preferred token
+
+## Validity Bucketing
+
+The `validityBucketSeconds` parameter ensures that:
+1. Orders queried within the same bucket return the same `orderUid`
+2. The orderbook isn't spammed with slightly different orders
+3. The order remains stable during the bucket period
+
+The validity is calculated by reducing the current block timestamp to a common start time:
+
+```solidity
+validTo = (block.timestamp / validityBucketSeconds) * validityBucketSeconds + validityBucketSeconds
+```
+
+## Security Considerations
+
+**WARNING**: This order type sells at market price with no minimum buy amount protection (only `buyAmount = 1`). This means:
+- The order could be filled at an unfavorable price
+- Front-running and MEV attacks are possible
+- Consider using in combination with other protective mechanisms
+- Best suited for liquid markets where price manipulation is difficult

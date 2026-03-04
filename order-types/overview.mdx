@@ -1,0 +1,131 @@
+---
+title: 'Order Types Overview'
+description: 'Learn about the different conditional order types available in ComposableCoW'
+---
+
+ComposableCoW provides a flexible framework for creating conditional orders on CoW Protocol. Each order type implements specific trading logic that determines when and how orders are executed.
+
+## Available Order Types
+
+### TWAP (Time-Weighted Average Price)
+
+Split a large order into smaller parts executed at fixed intervals to minimize price impact and achieve better average execution prices.
+
+<Card title="TWAP Orders" icon="clock" href="/order-types/twap">
+  Execute orders in scheduled parts over a specified time period
+</Card>
+
+**Use Cases:**
+- Large trades that need to be split over time
+- Reducing price impact on low-liquidity pairs
+- Dollar-cost averaging strategies
+
+### Stop Loss
+
+Automatically trigger a sell order when the price of a token falls below a specified threshold, protecting against further losses.
+
+<Card title="Stop Loss Orders" icon="shield-halved" href="/order-types/stop-loss">
+  Protect positions with oracle-based price triggers
+</Card>
+
+**Use Cases:**
+- Risk management and loss prevention
+- Automated exit strategies
+- Portfolio protection during volatile markets
+
+### Good After Time
+
+Schedule orders to become valid only after a specific timestamp, with optional price validation using Milkman price checkers.
+
+<Card title="Good After Time Orders" icon="calendar" href="/order-types/good-after-time">
+  Delay order execution until a specified time
+</Card>
+
+**Use Cases:**
+- Time-locked trading strategies
+- Scheduled rebalancing
+- Post-event trading (e.g., after token unlocks)
+
+### Perpetual Stable Swap
+
+Maintain a balanced position between two stablecoins by automatically trading whichever token has the higher balance back to the other.
+
+<Card title="Perpetual Stable Swap" icon="arrows-rotate" href="/order-types/perpetual-stable-swap">
+  Automatically rebalance between two stablecoins
+</Card>
+
+**Use Cases:**
+- Liquidity provision with rebalancing
+- Earning spread on stablecoin pairs
+- Maintaining balanced dual-token positions
+
+### Trade Above Threshold
+
+Automatically sell tokens whenever your balance exceeds a specified threshold, useful for regular conversions or yield harvesting.
+
+<Card title="Trade Above Threshold" icon="chart-line" href="/order-types/trade-above-threshold">
+  Execute trades when token balance exceeds a limit
+</Card>
+
+**Use Cases:**
+- Automated yield harvesting
+- Regular conversions of earned tokens
+- Threshold-based portfolio management
+
+## Order Type Characteristics
+
+| Order Type | Repeatable | Requires Oracle | Partial Fill Support |
+|------------|------------|-----------------|---------------------|
+| TWAP | Yes (multiple parts) | No | No |
+| Stop Loss | No (one-time) | Yes (Chainlink) | Optional |
+| Good After Time | Yes (via buyAmount) | Optional (Milkman) | Optional |
+| Perpetual Stable Swap | Yes (continuous) | No | No |
+| Trade Above Threshold | Yes (continuous) | No | No |
+
+## Implementation
+
+All order types inherit from `BaseConditionalOrder` and implement the `getTradeableOrder` function:
+
+```solidity
+function getTradeableOrder(
+    address owner,
+    address sender,
+    bytes32 ctx,
+    bytes calldata staticInput,
+    bytes calldata offchainInput
+) public view returns (GPv2Order.Data memory order);
+```
+
+### Parameters
+
+<ParamField path="owner" type="address">
+  The address that owns the conditional order
+</ParamField>
+
+<ParamField path="sender" type="address">
+  The address that triggered the order (often unused)
+</ParamField>
+
+<ParamField path="ctx" type="bytes32">
+  Context hash for the order (used for state management)
+</ParamField>
+
+<ParamField path="staticInput" type="bytes">
+  ABI-encoded order parameters specific to each order type
+</ParamField>
+
+<ParamField path="offchainInput" type="bytes">
+  Dynamic data provided by off-chain watchers (optional, order-type dependent)
+</ParamField>
+
+## Error Handling
+
+Conditional orders can revert with specific errors to indicate order status:
+
+- `OrderNotValid(string)` - Order conditions are not met and will never be valid
+- `PollTryNextBlock(string)` - Order is temporarily invalid, try again in the next block
+- `PollTryAtEpoch(uint256, string)` - Order will be valid at a specific timestamp
+
+<Note>
+  Each order type has its own set of validation rules and error messages. See individual order type pages for details.
+</Note>

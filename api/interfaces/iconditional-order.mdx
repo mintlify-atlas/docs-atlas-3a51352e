@@ -1,0 +1,401 @@
+---
+title: IConditionalOrder
+description: Core interface for conditional orders and order generators in ComposableCoW
+---
+
+## Overview
+
+The `IConditionalOrder` interface defines the core verification logic for conditional orders in the ComposableCoW framework. It is extended by `IConditionalOrderGenerator` to support on-chain order generation.
+
+**Contract:** `src/interfaces/IConditionalOrder.sol`
+
+## Interfaces
+
+### IConditionalOrder
+
+Base interface for verifying conditional orders.
+
+```solidity
+interface IConditionalOrder {
+    function verify(
+        address owner,
+        address sender,
+        bytes32 _hash,
+        bytes32 domainSeparator,
+        bytes32 ctx,
+        bytes calldata staticInput,
+        bytes calldata offchainInput,
+        GPv2Order.Data calldata order
+    ) external view;
+}
+```
+
+### IConditionalOrderGenerator
+
+Extends `IConditionalOrder` to support on-chain order generation with ERC-165 support.
+
+```solidity
+interface IConditionalOrderGenerator is IConditionalOrder, IERC165 {
+    function getTradeableOrder(
+        address owner,
+        address sender,
+        bytes32 ctx,
+        bytes calldata staticInput,
+        bytes calldata offchainInput
+    ) external view returns (GPv2Order.Data memory);
+}
+```
+
+## Structs
+
+### ConditionalOrderParams
+
+Uniquely identifies a conditional order for an owner. The hash of `handler || salt || staticInput` **MUST** be unique per owner.
+
+```solidity
+struct ConditionalOrderParams {
+    IConditionalOrder handler;
+    bytes32 salt;
+    bytes staticInput;
+}
+```
+
+<ParamField path="handler" type="IConditionalOrder">
+  The conditional order implementation contract that handles the order logic
+</ParamField>
+
+<ParamField path="salt" type="bytes32">
+  A unique salt value to differentiate orders with the same handler and static input
+</ParamField>
+
+<ParamField path="staticInput" type="bytes">
+  Immutable order parameters encoded as bytes (e.g., sell token, buy token, amounts)
+</ParamField>
+
+## Functions
+
+### verify
+
+Verifies that a discrete order is valid and meets the conditional order's criteria.
+
+```solidity
+function verify(
+    address owner,
+    address sender,
+    bytes32 _hash,
+    bytes32 domainSeparator,
+    bytes32 ctx,
+    bytes calldata staticInput,
+    bytes calldata offchainInput,
+    GPv2Order.Data calldata order
+) external view;
+```
+
+<ParamField path="owner" type="address">
+  The contract that owns the order (typically a Safe)
+</ParamField>
+
+<ParamField path="sender" type="address">
+  The `msg.sender` of the transaction
+</ParamField>
+
+<ParamField path="_hash" type="bytes32">
+  The hash of the order to verify
+</ParamField>
+
+<ParamField path="domainSeparator" type="bytes32">
+  The CoW Protocol domain separator used to sign the order
+</ParamField>
+
+<ParamField path="ctx" type="bytes32">
+  The context key of the order: `bytes32(0)` if using merkle tree, otherwise `H(params)` for cabinet lookup
+</ParamField>
+
+<ParamField path="staticInput" type="bytes">
+  The static input for all discrete orders cut from this conditional order
+</ParamField>
+
+<ParamField path="offchainInput" type="bytes">
+  Dynamic off-chain input for this specific discrete order
+</ParamField>
+
+<ParamField path="order" type="GPv2Order.Data">
+  The discrete order to verify (ignored for `IConditionalOrderGenerator` implementations)
+</ParamField>
+
+<Note>
+  **MUST** revert if the order condition is not met. Used with `isValidSafeSignature` to verify Safe-signed orders.
+</Note>
+
+### getTradeableOrder
+
+Generates a tradeable order that can be posted to the CoW Protocol API and would pass signature validation.
+
+```solidity
+function getTradeableOrder(
+    address owner,
+    address sender,
+    bytes32 ctx,
+    bytes calldata staticInput,
+    bytes calldata offchainInput
+) external view returns (GPv2Order.Data memory);
+```
+
+<ParamField path="owner" type="address">
+  The contract that owns the order (typically a Safe)
+</ParamField>
+
+<ParamField path="sender" type="address">
+  The `msg.sender` of the parent `isValidSignature` call
+</ParamField>
+
+<ParamField path="ctx" type="bytes32">
+  The context key: `bytes32(0)` if using merkle tree, otherwise `H(params)`
+</ParamField>
+
+<ParamField path="staticInput" type="bytes">
+  The static input for all discrete orders cut from this conditional order
+</ParamField>
+
+<ParamField path="offchainInput" type="bytes">
+  Dynamic off-chain input for generating this specific discrete order
+</ParamField>
+
+<ResponseField name="order" type="GPv2Order.Data">
+  The tradeable order ready for submission to the CoW Protocol API
+</ResponseField>
+
+<Note>
+  **MUST** revert if the order condition is not met.
+</Note>
+
+## Events
+
+### ConditionalOrderCreated
+
+Emitted when a new conditional order is created.
+
+```solidity
+event ConditionalOrderCreated(
+    address indexed owner,
+    IConditionalOrder.ConditionalOrderParams params
+);
+```
+
+<ParamField path="owner" type="address" indexed>
+  The address that created the conditional order
+</ParamField>
+
+<ParamField path="params" type="ConditionalOrderParams">
+  The handler, salt, and static input defining the conditional order
+</ParamField>
+
+## Errors
+
+### OrderNotValid
+
+Returned when the order condition is not met during verification or generation.
+
+```solidity
+error OrderNotValid(string reason);
+```
+
+<ParamField path="reason" type="string">
+  Description of why the order is not valid
+</ParamField>
+
+### Polling Errors
+
+Specialized errors to signal to watch towers how polling should be handled:
+
+#### PollTryNextBlock
+
+```solidity
+error PollTryNextBlock(string reason);
+```
+
+Signals that polling should be attempted again in the next block.
+
+<ParamField path="reason" type="string">
+  Reason for retry (e.g., "oracle stale price", "strike not reached")
+</ParamField>
+
+#### PollTryAtBlock
+
+```solidity
+error PollTryAtBlock(uint256 blockNumber, string reason);
+```
+
+Signals that polling should be attempted again at a specific block number.
+
+<ParamField path="blockNumber" type="uint256">
+  The block number at which to retry polling
+</ParamField>
+
+<ParamField path="reason" type="string">
+  Reason for scheduled retry
+</ParamField>
+
+#### PollTryAtEpoch
+
+```solidity
+error PollTryAtEpoch(uint256 timestamp, string reason);
+```
+
+Signals that polling should be attempted again at a specific unix timestamp.
+
+<ParamField path="timestamp" type="uint256">
+  The unix timestamp at which to retry polling
+</ParamField>
+
+<ParamField path="reason" type="string">
+  Reason for scheduled retry
+</ParamField>
+
+#### PollNever
+
+```solidity
+error PollNever(string reason);
+```
+
+Signals that the conditional order should not be polled again and can be deleted.
+
+<ParamField path="reason" type="string">
+  Reason for permanent discontinuation (e.g., "order expired")
+</ParamField>
+
+## Implementation Example
+
+### BaseConditionalOrder
+
+The `BaseConditionalOrder` abstract contract provides standard verification logic:
+
+```solidity
+abstract contract BaseConditionalOrder is IConditionalOrderGenerator {
+    function verify(
+        address owner,
+        address sender,
+        bytes32 _hash,
+        bytes32 domainSeparator,
+        bytes32 ctx,
+        bytes calldata staticInput,
+        bytes calldata offchainInput,
+        GPv2Order.Data calldata
+    ) external view override {
+        GPv2Order.Data memory generatedOrder = getTradeableOrder(
+            owner, sender, ctx, staticInput, offchainInput
+        );
+
+        if (!(_hash == GPv2Order.hash(generatedOrder, domainSeparator))) {
+            revert IConditionalOrder.OrderNotValid("invalid hash");
+        }
+    }
+
+    function getTradeableOrder(
+        address owner,
+        address sender,
+        bytes32 ctx,
+        bytes calldata staticInput,
+        bytes calldata offchainInput
+    ) public view virtual override returns (GPv2Order.Data memory);
+
+    function supportsInterface(bytes4 interfaceId) 
+        external view virtual override returns (bool) 
+    {
+        return interfaceId == type(IConditionalOrderGenerator).interfaceId
+            || interfaceId == type(IERC165).interfaceId;
+    }
+}
+```
+
+### StopLoss Order Example
+
+A concrete implementation using oracle-based conditions:
+
+```solidity
+contract StopLoss is BaseConditionalOrder {
+    struct Data {
+        IERC20 sellToken;
+        IERC20 buyToken;
+        uint256 sellAmount;
+        uint256 buyAmount;
+        bytes32 appData;
+        address receiver;
+        bool isSellOrder;
+        bool isPartiallyFillable;
+        uint32 validTo;
+        IAggregatorV3Interface sellTokenPriceOracle;
+        IAggregatorV3Interface buyTokenPriceOracle;
+        int256 strike;
+        uint256 maxTimeSinceLastOracleUpdate;
+    }
+
+    function getTradeableOrder(
+        address,
+        address,
+        bytes32,
+        bytes calldata staticInput,
+        bytes calldata
+    ) public view override returns (GPv2Order.Data memory order) {
+        Data memory data = abi.decode(staticInput, (Data));
+        
+        // Check if order is expired
+        if (data.validTo < block.timestamp) {
+            revert IConditionalOrder.OrderNotValid("order expired");
+        }
+
+        // Get oracle prices
+        (, int256 basePrice,, uint256 sellUpdatedAt,) = 
+            data.sellTokenPriceOracle.latestRoundData();
+        (, int256 quotePrice,, uint256 buyUpdatedAt,) = 
+            data.buyTokenPriceOracle.latestRoundData();
+
+        // Verify prices are valid
+        if (!(basePrice > 0 && quotePrice > 0)) {
+            revert IConditionalOrder.OrderNotValid("oracle invalid price");
+        }
+
+        // Check for stale data
+        if (sellUpdatedAt < block.timestamp - data.maxTimeSinceLastOracleUpdate
+            || buyUpdatedAt < block.timestamp - data.maxTimeSinceLastOracleUpdate) {
+            revert IConditionalOrder.PollTryNextBlock("oracle stale price");
+        }
+
+        // Check if strike price reached
+        if (!(basePrice * 1e18 / quotePrice <= data.strike)) {
+            revert IConditionalOrder.PollTryNextBlock("strike not reached");
+        }
+
+        // Generate the order
+        order = GPv2Order.Data(
+            data.sellToken,
+            data.buyToken,
+            data.receiver,
+            data.sellAmount,
+            data.buyAmount,
+            data.validTo,
+            data.appData,
+            0,
+            data.isSellOrder ? GPv2Order.KIND_SELL : GPv2Order.KIND_BUY,
+            data.isPartiallyFillable,
+            GPv2Order.BALANCE_ERC20,
+            GPv2Order.BALANCE_ERC20
+        );
+    }
+}
+```
+
+## Usage Pattern
+
+1. **Define Static Input**: Encode order parameters that don't change
+2. **Deploy Handler**: Use an existing handler or deploy a custom one
+3. **Create Order**: Call `ComposableCoW.create()` with params
+4. **Watch Tower Polling**: Watch towers call `getTradeableOrder()`
+5. **Order Submission**: When valid, submit to CoW Protocol API
+6. **Verification**: Settlement contract verifies via `verify()`
+
+## See Also
+
+- [BaseConditionalOrder](/api/base-conditional-order) - Abstract implementation
+- [ComposableCoW](/api/composable-cow) - Main contract for order management
+- [Order Types](/order-types/overview) - Available conditional order implementations

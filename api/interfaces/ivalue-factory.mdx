@@ -1,0 +1,327 @@
+---
+title: IValueFactory
+description: Interface for on-chain value determination in ComposableCoW
+---
+
+## Overview
+
+The `IValueFactory` interface provides a standardized way to retrieve dynamic on-chain values at runtime. It's designed to work with Safe + ExtensibleFallbackHandler + ComposableCoW for creating conditional orders with dynamic parameters.
+
+**Contract:** `src/interfaces/IValueFactory.sol`
+
+## Interface
+
+```solidity
+interface IValueFactory {
+    function getValue(bytes calldata data) external view returns (bytes32 value);
+}
+```
+
+## Functions
+
+### getValue
+
+Returns a dynamic value at the time of the call.
+
+```solidity
+function getValue(bytes calldata data) external view returns (bytes32 value);
+```
+
+<ParamField path="data" type="bytes">
+  Implementation-specific off-chain data or configuration parameters. Can be empty if the factory doesn't require additional input.
+</ParamField>
+
+<ResponseField name="value" type="bytes32">
+  The computed value at the time of the call, encoded as bytes32
+</ResponseField>
+
+## Use Cases
+
+### Time-based Values
+
+- Current block timestamp
+- Block numbers
+- Epoch calculations
+
+### Price Feeds
+
+- Oracle prices
+- Token ratios
+- Exchange rates
+
+### Dynamic Parameters
+
+- Portfolio balances
+- Collateralization ratios
+- Dynamic limits
+
+## Implementation Examples
+
+### CurrentBlockTimestampFactory
+
+Returns the current block timestamp:
+
+```solidity
+contract CurrentBlockTimestampFactory is IValueFactory {
+    function getValue(bytes calldata) external view override returns (bytes32) {
+        return bytes32(block.timestamp);
+    }
+}
+```
+
+**Usage Example:**
+```solidity
+// Deploy the factory
+IValueFactory timestampFactory = new CurrentBlockTimestampFactory();
+
+// Get current timestamp
+bytes32 timestamp = timestampFactory.getValue("");
+uint256 currentTime = uint256(timestamp);
+```
+
+### BlockNumberFactory
+
+Returns the current block number:
+
+```solidity
+contract BlockNumberFactory is IValueFactory {
+    function getValue(bytes calldata) external view override returns (bytes32) {
+        return bytes32(block.number);
+    }
+}
+```
+
+### ChainlinkPriceFactory
+
+Returns the latest price from a Chainlink oracle:
+
+```solidity
+contract ChainlinkPriceFactory is IValueFactory {
+    IAggregatorV3Interface public immutable priceFeed;
+    
+    constructor(address _priceFeed) {
+        priceFeed = IAggregatorV3Interface(_priceFeed);
+    }
+    
+    function getValue(bytes calldata) external view override returns (bytes32) {
+        (, int256 price,,,) = priceFeed.latestRoundData();
+        require(price > 0, "Invalid price");
+        return bytes32(uint256(price));
+    }
+}
+```
+
+**Usage Example:**
+```solidity
+// Deploy with ETH/USD Chainlink feed
+IValueFactory priceFactory = new ChainlinkPriceFactory(
+    0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419  // ETH/USD on mainnet
+);
+
+// Get current ETH price
+bytes32 ethPrice = priceFactory.getValue("");
+uint256 priceUSD = uint256(ethPrice);  // Price with 8 decimals
+```
+
+### BalanceFactory
+
+Returns the token balance for a specific address:
+
+```solidity
+contract BalanceFactory is IValueFactory {
+    function getValue(bytes calldata data) external view override returns (bytes32) {
+        (address token, address account) = abi.decode(data, (address, address));
+        uint256 balance = IERC20(token).balanceOf(account);
+        return bytes32(balance);
+    }
+}
+```
+
+**Usage Example:**
+```solidity
+IValueFactory balanceFactory = new BalanceFactory();
+
+// Get USDC balance of a Safe
+bytes memory data = abi.encode(
+    0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48,  // USDC
+    0x1234...  // Safe address
+);
+bytes32 balance = balanceFactory.getValue(data);
+uint256 usdcBalance = uint256(balance);
+```
+
+### DynamicStrikeFactory
+
+Calculates a dynamic strike price based on market conditions:
+
+```solidity
+contract DynamicStrikeFactory is IValueFactory {
+    IAggregatorV3Interface public immutable priceFeed;
+    uint256 public immutable percentageBelow;  // Basis points (e.g., 500 = 5%)
+    
+    constructor(address _priceFeed, uint256 _percentageBelow) {
+        priceFeed = IAggregatorV3Interface(_priceFeed);
+        percentageBelow = _percentageBelow;
+    }
+    
+    function getValue(bytes calldata) external view override returns (bytes32) {
+        (, int256 currentPrice,,,) = priceFeed.latestRoundData();
+        require(currentPrice > 0, "Invalid price");
+        
+        // Calculate strike price X% below current price
+        uint256 strike = uint256(currentPrice) * (10000 - percentageBelow) / 10000;
+        return bytes32(strike);
+    }
+}
+```
+
+**Usage Example:**
+```solidity
+// Deploy with 5% below current price
+IValueFactory strikeFactory = new DynamicStrikeFactory(
+    0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419,  // ETH/USD feed
+    500  // 5% below
+);
+
+// Get dynamic strike price
+bytes32 strikePrice = strikeFactory.getValue("");
+```
+
+## Integration with ComposableCoW
+
+Value factories are typically used with the ExtensibleFallbackHandler to provide dynamic values during order creation or validation:
+
+```solidity
+// Example: Using a timestamp factory for dynamic validTo
+IValueFactory timestampFactory = new CurrentBlockTimestampFactory();
+
+// Store factory address in Safe's ExtensibleFallbackHandler
+extensibleFallback.setDomainVerifier(
+    COW_PROTOCOL_DOMAIN,
+    address(composableCow)
+);
+
+// When creating an order, the factory can be called to get current values
+bytes32 currentTime = timestampFactory.getValue("");
+uint32 validTo = uint32(uint256(currentTime)) + 3600;  // Valid for 1 hour
+```
+
+## Advanced Patterns
+
+### Composite Value Factory
+
+Combine multiple factories:
+
+```solidity
+contract CompositeValueFactory is IValueFactory {
+    function getValue(bytes calldata data) external view override returns (bytes32) {
+        (address factory1, bytes memory data1, address factory2, bytes memory data2) 
+            = abi.decode(data, (address, bytes, address, bytes));
+        
+        bytes32 value1 = IValueFactory(factory1).getValue(data1);
+        bytes32 value2 = IValueFactory(factory2).getValue(data2);
+        
+        // Combine values (example: average)
+        uint256 average = (uint256(value1) + uint256(value2)) / 2;
+        return bytes32(average);
+    }
+}
+```
+
+### Cached Value Factory
+
+Cache values for gas efficiency:
+
+```solidity
+contract CachedValueFactory is IValueFactory {
+    bytes32 public cachedValue;
+    uint256 public lastUpdate;
+    uint256 public immutable cacheTimeout;
+    IValueFactory public immutable sourceFactory;
+    
+    constructor(address _sourceFactory, uint256 _cacheTimeout) {
+        sourceFactory = IValueFactory(_sourceFactory);
+        cacheTimeout = _cacheTimeout;
+    }
+    
+    function getValue(bytes calldata data) external view override returns (bytes32) {
+        if (block.timestamp - lastUpdate > cacheTimeout) {
+            // Cache expired, would need to update (view function limitation)
+            return sourceFactory.getValue(data);
+        }
+        return cachedValue;
+    }
+    
+    function updateCache(bytes calldata data) external {
+        cachedValue = sourceFactory.getValue(data);
+        lastUpdate = block.timestamp;
+    }
+}
+```
+
+## Best Practices
+
+<Tip>
+  **Keep factories stateless** when possible for predictable behavior and easier testing.
+</Tip>
+
+<Warning>
+  **Validate external data** - Always validate data from oracles or external sources to prevent invalid values.
+</Warning>
+
+<Note>
+  **Gas optimization** - Value factories may be called frequently, so optimize for gas efficiency.
+</Note>
+
+### Implementation Guidelines
+
+1. **View Functions Only**: Factories should not modify state
+2. **Deterministic Behavior**: Same inputs at same block should give same output
+3. **Error Handling**: Revert with clear messages on invalid data
+4. **Data Encoding**: Use consistent ABI encoding for `data` parameter
+5. **Return Value Format**: Always return `bytes32` for consistency
+
+### Security Considerations
+
+- Validate oracle data freshness and ranges
+- Handle edge cases (zero values, overflows, etc.)
+- Consider reentrancy if calling external contracts
+- Be aware of block timestamp manipulation (use cautiously)
+- Test with various input combinations
+
+## Testing Example
+
+```solidity
+contract ValueFactoryTest is Test {
+    CurrentBlockTimestampFactory factory;
+    
+    function setUp() public {
+        factory = new CurrentBlockTimestampFactory();
+    }
+    
+    function testGetCurrentTimestamp() public {
+        bytes32 value = factory.getValue("");
+        uint256 timestamp = uint256(value);
+        
+        assertEq(timestamp, block.timestamp);
+    }
+    
+    function testTimestampProgresses() public {
+        bytes32 value1 = factory.getValue("");
+        
+        vm.warp(block.timestamp + 100);
+        
+        bytes32 value2 = factory.getValue("");
+        
+        assertGt(uint256(value2), uint256(value1));
+        assertEq(uint256(value2) - uint256(value1), 100);
+    }
+}
+```
+
+## See Also
+
+- [ExtensibleFallbackHandler](https://github.com/safe-global/safe-modules) - Safe module for dynamic signatures
+- [ComposableCoW](/api/composable-cow) - Main conditional order contract
+- [Order Types](/order-types/overview) - Conditional order implementations
+- [Chainlink Oracles](https://docs.chain.link/) - Price feed integration

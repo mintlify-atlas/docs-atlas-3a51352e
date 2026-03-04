@@ -1,0 +1,320 @@
+---
+title: 'Stop Loss Orders'
+description: 'Oracle-based conditional orders that trigger when prices fall below a threshold'
+---
+
+Stop Loss orders automatically trigger when the price of your sell token falls below a specified strike price. They use Chainlink-compatible price oracles to monitor market conditions and execute protective trades.
+
+## How It Works
+
+A Stop Loss order monitors the price ratio between two tokens using oracle feeds. When the ratio falls to or below your strike price, the order becomes executable. This provides automated risk management without manual monitoring.
+
+```solidity
+// Example: Sell GNO if price falls below $200
+// Using GNO/ETH and ETH/USD oracles
+strike = 200 * 10^18  // $200 with 18 decimals
+```
+
+The order calculates: `(sellTokenPrice / buyTokenPrice) <= strike`
+
+## Data Structure
+
+```solidity
+struct Data {
+    IERC20 sellToken;
+    IERC20 buyToken;
+    uint256 sellAmount;
+    uint256 buyAmount;
+    bytes32 appData;
+    address receiver;
+    bool isSellOrder;
+    bool isPartiallyFillable;
+    uint32 validTo;
+    IAggregatorV3Interface sellTokenPriceOracle;
+    IAggregatorV3Interface buyTokenPriceOracle;
+    int256 strike;
+    uint256 maxTimeSinceLastOracleUpdate;
+}
+```
+
+## Parameters
+
+<ParamField path="sellToken" type="IERC20" required>
+  The token to sell when the stop loss is triggered
+</ParamField>
+
+<ParamField path="buyToken" type="IERC20" required>
+  The token to receive in exchange
+</ParamField>
+
+<ParamField path="sellAmount" type="uint256" required>
+  For sell orders: the exact amount of `sellToken` to sell
+  
+  For buy orders: the maximum amount of `sellToken` willing to sell
+</ParamField>
+
+<ParamField path="buyAmount" type="uint256" required>
+  For sell orders: the minimum amount of `buyToken` to receive
+  
+  For buy orders: the exact amount of `buyToken` to receive
+</ParamField>
+
+<ParamField path="appData" type="bytes32" required>
+  The IPFS hash of the appData associated with the order
+</ParamField>
+
+<ParamField path="receiver" type="address" required>
+  The address that will receive the proceeds of the trade
+</ParamField>
+
+<ParamField path="isSellOrder" type="bool" required>
+  Whether this is a sell order (`true`) or buy order (`false`)
+</ParamField>
+
+<ParamField path="isPartiallyFillable" type="bool" required>
+  Whether solvers can partially fill the order. Useful when the exact amount isn't known at placement time.
+</ParamField>
+
+<ParamField path="validTo" type="uint32" required>
+  The UNIX timestamp until which the order is valid. Provides replay protection - the order will only execute once before this time.
+</ParamField>
+
+<ParamField path="sellTokenPriceOracle" type="IAggregatorV3Interface" required>
+  A Chainlink-compatible oracle returning the sell token price in a specific numeraire (e.g., USD or ETH)
+  
+  **Important:** Must use the same numeraire as `buyTokenPriceOracle`
+</ParamField>
+
+<ParamField path="buyTokenPriceOracle" type="IAggregatorV3Interface" required>
+  A Chainlink-compatible oracle returning the buy token price in the same numeraire as `sellTokenPriceOracle`
+  
+  **Important:** Must use the same numeraire as `sellTokenPriceOracle`
+</ParamField>
+
+<ParamField path="strike" type="int256" required>
+  The exchange rate (denominated in sellToken/buyToken) that triggers the stop loss. Specified with 18 decimals.
+  
+  The order triggers when: `(sellTokenPrice * 10^18) / buyTokenPrice <= strike`
+  
+  **Example:** For a strike of $200, set `strike = 200 * 10^18 = 200000000000000000000`
+</ParamField>
+
+<ParamField path="maxTimeSinceLastOracleUpdate" type="uint256" required>
+  Maximum staleness allowed for oracle data in seconds. If either oracle hasn't updated within this time, the order polls for the next block.
+  
+  Should exceed both oracles' update intervals. Common values:
+  - Ethereum mainnet: 3600 (1 hour)
+  - Gnosis Chain: 600 (10 minutes)
+</ParamField>
+
+## Oracle Requirements
+
+<Warning>
+  Both oracles must be denominated in the same quote currency (numeraire). For example:
+  - For GNO/USD stop loss: use GNO/ETH and USD/ETH oracles (both in ETH)
+  - For token/USDC stop loss: use TOKEN/USD and USDC/USD oracles (both in USD)
+</Warning>
+
+### Price Validation
+
+The contract performs several oracle validations:
+
+1. **Positive Prices:** Both oracle prices must be greater than 0
+2. **Freshness Check:** Both oracles must have updated within `maxTimeSinceLastOracleUpdate` seconds
+3. **Decimal Normalization:** Prices are scaled to 18 decimals for comparison
+
+## Behavior
+
+### Strike Price Check
+
+The order calculates the current exchange rate and compares it to the strike:
+
+```solidity
+// Normalize oracle prices to 18 decimals
+basePrice = scalePrice(sellTokenPrice, oracleDecimals, 18);
+quotePrice = scalePrice(buyTokenPrice, oracleDecimals, 18);
+
+// Check if strike is reached
+if (basePrice * SCALING_FACTOR / quotePrice <= strike) {
+    // Stop loss triggered, order is valid
+} else {
+    // Strike not reached, poll next block
+}
+```
+
+Where `SCALING_FACTOR = 10^18`
+
+### Replay Protection
+
+The `validTo` parameter ensures the order only executes once. After execution or expiration, the order becomes permanently invalid.
+
+### Order Type
+
+Stop loss orders:
+- Use zero fees (limit orders)
+- Support both sell and buy order kinds
+- Can be partially fillable
+- Use ERC20 balance for both sell and buy tokens
+
+## Error Messages
+
+<ResponseField name="ORDER_EXPIRED" type="error">
+  The current time exceeds `validTo`. The order has expired and will not execute.
+</ResponseField>
+
+<ResponseField name="ORACLE_INVALID_PRICE" type="error">
+  One or both oracles returned a price less than or equal to 0. The order will not execute.
+</ResponseField>
+
+<ResponseField name="ORACLE_STALE_PRICE" type="error">
+  One or both oracles have not updated within `maxTimeSinceLastOracleUpdate` seconds. The order will poll again in the next block.
+</ResponseField>
+
+<ResponseField name="STRIKE_NOT_REACHED" type="error">
+  The current price is above the strike price. The order will poll again in the next block.
+</ResponseField>
+
+## Example Usage
+
+### Example 1: Protect GNO Position
+
+Sell 100 GNO if the price falls below $200:
+
+```solidity
+StopLoss.Data memory order = StopLoss.Data({
+    sellToken: IERC20(GNO_ADDRESS),
+    buyToken: IERC20(USDC_ADDRESS),
+    sellAmount: 100e18,                    // 100 GNO
+    buyAmount: 19000e6,                    // At least $190 (5% slippage)
+    appData: bytes32(0),
+    receiver: msg.sender,
+    isSellOrder: true,
+    isPartiallyFillable: false,
+    validTo: uint32(block.timestamp + 30 days),
+    sellTokenPriceOracle: IAggregatorV3Interface(GNO_USD_ORACLE),
+    buyTokenPriceOracle: IAggregatorV3Interface(USDC_USD_ORACLE),
+    strike: 200e18,                        // $200 strike
+    maxTimeSinceLastOracleUpdate: 3600     // 1 hour staleness
+});
+
+bytes memory staticInput = abi.encode(order);
+```
+
+### Example 2: Stop Loss with Partial Fill
+
+Sell up to 50 ETH if price falls below $2000, allowing partial fills:
+
+```solidity
+StopLoss.Data memory order = StopLoss.Data({
+    sellToken: IERC20(WETH_ADDRESS),
+    buyToken: IERC20(DAI_ADDRESS),
+    sellAmount: 50e18,                     // Up to 50 ETH
+    buyAmount: 95000e18,                   // At least $1900 per ETH
+    appData: bytes32(0),
+    receiver: msg.sender,
+    isSellOrder: true,
+    isPartiallyFillable: true,             // Allow partial fills
+    validTo: uint32(block.timestamp + 7 days),
+    sellTokenPriceOracle: IAggregatorV3Interface(ETH_USD_ORACLE),
+    buyTokenPriceOracle: IAggregatorV3Interface(DAI_USD_ORACLE),
+    strike: 2000e18,                       // $2000 strike
+    maxTimeSinceLastOracleUpdate: 3600
+});
+
+bytes memory staticInput = abi.encode(order);
+```
+
+### Example 3: Cross-Asset Stop Loss
+
+Sell WBTC for ETH if BTC/ETH ratio falls below 15:
+
+```solidity
+StopLoss.Data memory order = StopLoss.Data({
+    sellToken: IERC20(WBTC_ADDRESS),
+    buyToken: IERC20(WETH_ADDRESS),
+    sellAmount: 5e8,                       // 5 BTC (8 decimals)
+    buyAmount: 70e18,                      // At least 70 ETH (14:1 ratio with slippage)
+    appData: bytes32(0),
+    receiver: msg.sender,
+    isSellOrder: true,
+    isPartiallyFillable: false,
+    validTo: uint32(block.timestamp + 14 days),
+    sellTokenPriceOracle: IAggregatorV3Interface(BTC_USD_ORACLE),
+    buyTokenPriceOracle: IAggregatorV3Interface(ETH_USD_ORACLE),
+    strike: 15e18,                         // 15 ETH per BTC
+    maxTimeSinceLastOracleUpdate: 3600
+});
+
+bytes memory staticInput = abi.encode(order);
+```
+
+## Implementation Details
+
+### Contract Address
+
+The Stop Loss conditional order type is deployed at `/src/types/StopLoss.sol`.
+
+### Key Function
+
+```solidity
+function getTradeableOrder(
+    address,
+    address,
+    bytes32,
+    bytes calldata staticInput,
+    bytes calldata
+) public view override returns (GPv2Order.Data memory order) {
+    Data memory data = abi.decode(staticInput, (Data));
+    
+    // Check expiration
+    if (data.validTo < block.timestamp) {
+        revert IConditionalOrder.OrderNotValid(ORDER_EXPIRED);
+    }
+    
+    // Get oracle prices
+    (, int256 basePrice,, uint256 sellUpdatedAt,) = data.sellTokenPriceOracle.latestRoundData();
+    (, int256 quotePrice,, uint256 buyUpdatedAt,) = data.buyTokenPriceOracle.latestRoundData();
+    
+    // Validate prices
+    if (!(basePrice > 0 && quotePrice > 0)) {
+        revert IConditionalOrder.OrderNotValid(ORACLE_INVALID_PRICE);
+    }
+    
+    // Check staleness
+    if (!(
+        sellUpdatedAt >= block.timestamp - data.maxTimeSinceLastOracleUpdate
+        && buyUpdatedAt >= block.timestamp - data.maxTimeSinceLastOracleUpdate
+    )) {
+        revert IConditionalOrder.PollTryNextBlock(ORACLE_STALE_PRICE);
+    }
+    
+    // Normalize decimals
+    basePrice = Utils.scalePrice(basePrice, data.sellTokenPriceOracle.decimals(), 18);
+    quotePrice = Utils.scalePrice(quotePrice, data.buyTokenPriceOracle.decimals(), 18);
+    
+    // Check strike
+    if (!(basePrice * SCALING_FACTOR / quotePrice <= data.strike)) {
+        revert IConditionalOrder.PollTryNextBlock(STRIKE_NOT_REACHED);
+    }
+    
+    // Return order
+    order = GPv2Order.Data(
+        data.sellToken,
+        data.buyToken,
+        data.receiver,
+        data.sellAmount,
+        data.buyAmount,
+        data.validTo,
+        data.appData,
+        0,  // zero fee for limit orders
+        data.isSellOrder ? GPv2Order.KIND_SELL : GPv2Order.KIND_BUY,
+        data.isPartiallyFillable,
+        GPv2Order.BALANCE_ERC20,
+        GPv2Order.BALANCE_ERC20
+    );
+}
+```
+
+<Note>
+  Stop loss orders provide one-time protection. After execution, you'll need to create a new order for continued protection.
+</Note>

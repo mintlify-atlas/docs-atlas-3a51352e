@@ -1,80 +1,311 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: Quickstart
+description: Get started with ComposableCoW by creating your first conditional order
 ---
 
-## Get started in three steps
+## Prerequisites
 
-Get your documentation site running locally and make your first customization.
+Before you begin, ensure you have:
 
-### Step 1: Set up your local environment
+- A Safe multisig wallet (if you don't have one, create it at [safe.global](https://safe.global))
+- Tokens to trade and enough ETH for gas fees
+- Basic understanding of Ethereum transactions and Safe operations
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
+## Setup Your Safe
+
+To use ComposableCoW, your Safe must be configured with the proper fallback handler and domain verifier.
+
+<Steps>
+  <Step title="Set the Fallback Handler">
+    Your Safe needs to use `ExtensibleFallbackHandler` to support EIP-1271 signature verification with ComposableCoW.
+
+    ```solidity
+    // ExtensibleFallbackHandler address (same on all supported networks)
+    address handler = 0x2f55e8b20D0B9FEFA187AA7d00B6Cbe563605bF5;
     
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
+    // From your Safe, call setFallbackHandler
+    safe.setFallbackHandler(handler);
+    ```
+
+    <Note>
+    If you're creating a new Safe, you can set the fallback handler during deployment. For existing Safes, use the Safe UI to propose and execute this transaction.
+    </Note>
+  </Step>
+
+  <Step title="Set the Domain Verifier">
+    Configure ComposableCoW as the signature verifier for CoW Protocol's domain.
+
+    ```solidity
+    // ComposableCoW address (same on all supported networks)
+    address composableCow = 0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74;
     
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
-
-### Step 2: Deploy your changes
-
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
+    // Get GPv2Settlement domain separator
+    bytes32 domainSeparator = GPv2Settlement.domainSeparator();
     
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+    // Set ComposableCoW as the domain verifier
+    ISignatureVerifierMuxer(address(safe)).setDomainVerifier(
+        domainSeparator,
+        composableCow
+    );
+    ```
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+    <Warning>
+    This step is critical. Without setting ComposableCoW as the domain verifier, your conditional orders will not be validated correctly.
+    </Warning>
+  </Step>
+</Steps>
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+## Create Your First Conditional Order
 
-### Step 3: Go live
+Let's create a TWAP (Time-Weighted Average Price) order to split a large trade into smaller parts executed over time.
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+### Example: 30-Day TWAP
 
-## Next steps
+Alice wants to sell 12,000,000 DAI for at least 7,500 WETH over 30 days, executing one part per day.
 
-Now that you have your docs running, explore these key features:
+<Steps>
+  <Step title="Define the TWAP Parameters">
+    ```solidity
+    import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+    import {TWAPOrder} from "composable-cow/src/types/twap/libraries/TWAPOrder.sol";
 
-<CardGroup cols={2}>
+    TWAPOrder.Data memory twapData = TWAPOrder.Data({
+        sellToken: IERC20(DAI_ADDRESS),
+        buyToken: IERC20(WETH_ADDRESS),
+        receiver: address(0),              // address(0) means Safe receives
+        partSellAmount: 400_000 * 1e18,    // 400,000 DAI per part
+        minPartLimit: 250 * 1e18,          // 250 WETH minimum per part
+        t0: block.timestamp,               // Start now
+        n: 30,                             // 30 parts total
+        t: 86400,                          // 86400 seconds (1 day) between parts
+        span: 0,                           // 0 = valid for entire interval
+        appData: keccak256("my-twap-order")
+    });
+    ```
 
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
+    <Note>
+    **Parameters explained:**
+    - `partSellAmount`: Amount to sell in each individual trade (12M DAI ÷ 30 = 400K DAI)
+    - `minPartLimit`: Minimum amount to receive per trade (7,500 WETH ÷ 30 = 250 WETH)
+    - `t0`: Start time (unix timestamp)
+    - `n`: Number of parts
+    - `t`: Time interval between parts (in seconds)
+    - `span`: Duration within each interval when order is valid (0 = entire interval)
+    </Note>
+  </Step>
 
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
+  <Step title="Create ConditionalOrderParams">
+    ```solidity
+    import {IConditionalOrder} from "composable-cow/src/interfaces/IConditionalOrder.sol";
+    import {ComposableCoW} from "composable-cow/src/ComposableCoW.sol";
 
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
+    // TWAP handler address (same on all networks)
+    address twapHandler = 0x6cF1e9cA41f7611dEf408122793c358a3d11E5a5;
 
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
+    IConditionalOrder.ConditionalOrderParams memory params = 
+        IConditionalOrder.ConditionalOrderParams({
+            handler: IConditionalOrder(twapHandler),
+            salt: keccak256(abi.encodePacked("alice-dai-weth-twap")),
+            staticInput: abi.encode(twapData)
+        });
+    ```
 
-</CardGroup>
+    <Warning>
+    The combination of `handler`, `salt`, and `staticInput` must be unique for your Safe. Use a descriptive salt to avoid collisions with other orders.
+    </Warning>
+  </Step>
+
+  <Step title="Approve Token Spending">
+    Grant the CoW Protocol vault relayer permission to spend your tokens.
+
+    ```solidity
+    // GPv2VaultRelayer address
+    address vaultRelayer = 0xC92E8bdf79f0507f65a392b0ab4667716BFE0110;
+
+    // Approve the total amount needed (30 parts × 400,000 DAI)
+    IERC20(DAI_ADDRESS).approve(vaultRelayer, 12_000_000 * 1e18);
+    ```
+
+    <Note>
+    This approval transaction must be executed by your Safe before creating the conditional order.
+    </Note>
+  </Step>
+
+  <Step title="Create the Order">
+    ```solidity
+    ComposableCoW composableCow = ComposableCoW(0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74);
+
+    // Create the order with dispatch = true to notify watchtowers
+    composableCow.create(params, true);
+    ```
+
+    <Note>
+    Setting `dispatch = true` emits a `ConditionalOrderCreated` event that watchtowers monitor. They will automatically submit orders to CoW Protocol when conditions are met.
+    </Note>
+  </Step>
+
+  <Step title="Execute as Batched Transaction">
+    For the best user experience, batch the approval and order creation into a single Safe transaction:
+
+    ```solidity
+    import {MultiSend} from "safe/libraries/MultiSend.sol";
+    import {Enum} from "safe/common/Enum.sol";
+
+    // Encode the approval call
+    bytes memory approvalCall = abi.encodeCall(
+        IERC20.approve,
+        (vaultRelayer, 12_000_000 * 1e18)
+    );
+
+    // Encode the create call
+    bytes memory createCall = abi.encodeCall(
+        ComposableCoW.create,
+        (params, true)
+    );
+
+    // Build MultiSend transaction
+    bytes memory multiSendData = abi.encodePacked(
+        uint8(Enum.Operation.Call),
+        DAI_ADDRESS,
+        uint256(0),
+        uint256(approvalCall.length),
+        approvalCall,
+        uint8(Enum.Operation.Call),
+        address(composableCow),
+        uint256(0),
+        uint256(createCall.length),
+        createCall
+    );
+
+    // Execute via MultiSend
+    safe.execTransaction(
+        MULTISEND_ADDRESS,
+        0,
+        abi.encodeCall(MultiSend.multiSend, multiSendData),
+        Enum.Operation.DelegateCall,
+        // ... other Safe transaction parameters
+    );
+    ```
+  </Step>
+</Steps>
+
+## Monitoring Your Order
+
+Once created, you can monitor your conditional order's execution:
+
+<Steps>
+  <Step title="View on CoW Explorer">
+    Visit [CoW Explorer](https://explorer.cow.fi/) and search for your Safe address to see all executed trades.
+  </Step>
+
+  <Step title="Query Order Status">
+    Check if your conditional order can generate a tradeable order:
+
+    ```solidity
+    try composableCow.getTradeableOrderWithSignature(
+        address(yourSafe),
+        params,
+        bytes(""),  // offchainInput (empty for TWAP)
+        new bytes32[](0)  // proof (empty for single orders)
+    ) returns (GPv2Order.Data memory order, bytes memory signature) {
+        // Order is valid and can be submitted
+        console.log("Valid order:");
+        console.log("Sell amount:", order.sellAmount);
+        console.log("Buy amount:", order.buyAmount);
+        console.log("Valid until:", order.validTo);
+    } catch Error(string memory reason) {
+        // Order conditions not met
+        console.log("Order not valid:", reason);
+    }
+    ```
+  </Step>
+</Steps>
+
+## Advanced: Using Time Spans
+
+To restrict when orders can execute within each interval, use the `span` parameter. For example, to only trade during business hours:
+
+```solidity
+TWAPOrder.Data memory businessHoursTwap = TWAPOrder.Data({
+    sellToken: IERC20(DAI_ADDRESS),
+    buyToken: IERC20(WETH_ADDRESS),
+    receiver: address(0),
+    partSellAmount: 400_000 * 1e18,
+    minPartLimit: 250 * 1e18,
+    t0: block.timestamp,
+    n: 30,
+    t: 86400,              // 24 hour intervals
+    span: 28800,           // Only valid for first 8 hours of each day
+    appData: keccak256("business-hours-twap")
+});
+```
 
 <Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
+This example sets `span = 28800` (8 hours), so each part is only valid from t0 + (i × t) to t0 + (i × t) + span, allowing weekend-only or weekday-only trading strategies.
 </Note>
+
+## Canceling an Order
+
+To cancel a single conditional order:
+
+```solidity
+// Calculate the order hash
+bytes32 orderHash = keccak256(abi.encode(params));
+
+// Remove the order
+composableCow.remove(orderHash);
+```
+
+<Warning>
+Canceling an order does not revoke token approvals. If you want to prevent any token transfers, revoke the `GPv2VaultRelayer` approval separately.
+</Warning>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Architecture" icon="diagram-project" href="/architecture">
+    Learn how ComposableCoW components work together
+  </Card>
+  <Card title="Order Types" icon="list" href="/order-types/overview">
+    Explore other conditional order types like Stop Loss and Good After Time
+  </Card>
+</CardGroup>
+
+## Example: Creating a Stop Loss Order
+
+Here's a quick example of creating a different order type:
+
+```solidity
+import {StopLoss} from "composable-cow/src/types/StopLoss.sol";
+
+// StopLoss handler address
+address stopLossHandler = 0x412c36e5011cd2517016d243a2dfb37f73a242e7;
+
+StopLoss.Data memory stopLossData = StopLoss.Data({
+    sellToken: IERC20(GNO_ADDRESS),
+    buyToken: IERC20(USDC_ADDRESS),
+    sellAmount: 1000 * 1e18,
+    buyAmount: 100_000 * 1e6,
+    appData: bytes32(0),
+    receiver: address(0),
+    isSellOrder: true,
+    isPartiallyFillable: false,
+    validTo: uint32(block.timestamp + 30 days),
+    sellTokenPriceOracle: IAggregatorV3Interface(GNO_USD_ORACLE),
+    buyTokenPriceOracle: IAggregatorV3Interface(USDC_USD_ORACLE),
+    strike: 95 * 1e18,  // Trigger if GNO falls below $95
+    maxTimeSinceLastOracleUpdate: 3600  // 1 hour
+});
+
+IConditionalOrder.ConditionalOrderParams memory stopLossParams = 
+    IConditionalOrder.ConditionalOrderParams({
+        handler: IConditionalOrder(stopLossHandler),
+        salt: keccak256("my-stop-loss"),
+        staticInput: abi.encode(stopLossData)
+    });
+
+// Create the stop loss order
+composableCow.create(stopLossParams, true);
+```
+
+This stop loss order will automatically trigger when the GNO price falls below $95, protecting your position from further losses.

@@ -1,0 +1,117 @@
+---
+title: Security Audits
+description: Independent security audits conducted on ComposableCoW smart contracts
+---
+
+ComposableCoW has undergone multiple independent security audits to ensure the safety and reliability of the protocol. All deployed contracts have been thoroughly reviewed by security experts.
+
+## Completed Audits
+
+### Ackee Blockchain (2023)
+
+Ackee Blockchain conducted a comprehensive security audit of the ComposableCoW and ExtensibleFallbackHandler contracts.
+
+**Scope:**
+- ComposableCoW core contract
+- ExtensibleFallbackHandler integration
+- Conditional order verification logic
+- Merkle proof validation
+- ERC-1271 signature verification
+
+**Report:** [CoW Protocol - ComposableCoW and ExtensibleFallbackHandler](https://github.com/cowprotocol/composable-cow/blob/main/audits/ackee-blockchain-cow-protocol-composablecow-extensiblefallbackhandler-report-1.2.pdf)
+
+<Note>
+The Ackee Blockchain audit covers all core functionality including single orders, merkle tree-based orders, and the extensible fallback handler integration.
+</Note>
+
+### Gnosis Internal Audit (May/July 2023)
+
+Gnosis conducted an internal security review of the ComposableCoW codebase.
+
+**Scope:**
+- Full ComposableCoW contract review
+- Order type implementations (TWAP, GoodAfterTime, etc.)
+- Integration with Safe contracts
+- Domain separator and signature validation
+
+**Report:** [ComposableCoW - May/July 2023](https://github.com/cowprotocol/composable-cow/blob/main/audits/gnosis-ComposableCoWMayJul2023.pdf)
+
+### Gnosis Internal Audit - Diff Review (August 2024)
+
+Gnosis conducted a focused review of changes made between the May/July 2023 audit and August 2024.
+
+**Scope:**
+- Differential analysis of code changes
+- New features and modifications
+- Updated order types
+- Security implications of changes
+
+**Report:** [ComposableCoW - Diff between May/July 2023 and August 2024](https://github.com/cowprotocol/composable-cow/blob/main/audits/Composable_CoW_Diff.pdf)
+
+<Note>
+This diff review ensures that all changes made after the initial audit maintain the same security standards.
+</Note>
+
+## Audit Coverage
+
+The audits cover the following deployed contracts:
+
+| Contract | Status |
+|----------|--------|
+| ExtensibleFallbackHandler | Audited |
+| ComposableCoW | Audited |
+| TWAP | Audited |
+| GoodAfterTime | Audited |
+| PerpetualStableSwap | Audited |
+| TradeAboveThreshold | Audited |
+| StopLoss | Audited |
+| CurrentBlockTimestampFactory | Audited |
+
+## Deployed Contract Addresses
+
+All audited contracts are deployed at the same addresses across multiple networks:
+
+**ComposableCoW:** `0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74`
+
+**ExtensibleFallbackHandler:** `0x2f55e8b20D0B9FEFA187AA7d00B6Cbe563605bF5`
+
+Supported networks:
+- Ethereum Mainnet
+- Gnosis Chain
+- Arbitrum One
+- Base
+- BSC
+- Avalanche
+- Optimism
+- Polygon
+- Sepolia (testnet)
+
+<Tip>
+You can verify these addresses on the respective block explorers. All contracts use deterministic deployment for consistent addresses across networks.
+</Tip>
+
+## Security Disclosure
+
+If you discover a security vulnerability in ComposableCoW, please report it responsibly:
+
+<Warning>
+Do not disclose security vulnerabilities publicly. Follow responsible disclosure practices to protect users.
+</Warning>
+
+Contact the CoW Protocol security team through:
+- [CoW Protocol Bug Bounty Program](https://immunefi.com/bounty/cowprotocol/)
+- Email: security@cow.fi
+
+## Continuous Security
+
+Beyond formal audits, ComposableCoW maintains security through:
+
+- **Extensive test coverage** - Unit, fuzz, and fork tests
+- **Formal verification** - Mathematical proofs of key properties
+- **Community review** - Open-source codebase for public scrutiny
+- **Bug bounty program** - Incentivized vulnerability discovery
+- **Regular updates** - Ongoing security improvements and patches
+
+<Note>
+All test results and coverage reports are available in the [GitHub repository](https://github.com/cowprotocol/composable-cow).
+</Note>

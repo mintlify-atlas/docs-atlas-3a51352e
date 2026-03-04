@@ -1,0 +1,613 @@
+---
+title: 'ComposableCoW'
+description: 'Core contract for creating and managing conditional orders on CoW Protocol'
+---
+
+The `ComposableCoW` contract enables users to create multiple conditional orders that can be executed on CoW Protocol. It supports both single orders and merkle tree-based order management, providing flexible authorization mechanisms for automated trading strategies.
+
+## Contract Overview
+
+`ComposableCoW` implements the `ISafeSignatureVerifier` interface and is designed to work with Safe multisig wallets and the `ExtensibleFallbackHandler`.
+
+### Deployed Addresses
+
+| Network | Address |
+|---------|----------|
+| Ethereum Mainnet | [0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74](https://etherscan.io/address/0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74) |
+| Gnosis Chain | [0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74](https://gnosisscan.io/address/0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74) |
+| Arbitrum One | [0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74](https://arbiscan.io/address/0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74) |
+| Base | [0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74](https://basescan.org/address/0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74) |
+| Optimism | [0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74](https://optimistic.etherscan.io/address/0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74) |
+| Polygon | [0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74](https://polygonscan.com/address/0xfdaFc9d1902f4e0b84f65F49f244b32b31013b74) |
+
+## State Variables
+
+### domainSeparator
+
+```solidity
+bytes32 public immutable domainSeparator;
+```
+
+The CoW Protocol domain separator used for generating EIP-712 signatures. Set during contract construction from the GPv2Settlement contract.
+
+### roots
+
+```solidity
+mapping(address => bytes32) public roots;
+```
+
+Mapping of Safe owners to their merkle roots. Used for authorizing multiple conditional orders efficiently using merkle proofs.
+
+### singleOrders
+
+```solidity
+mapping(address => mapping(bytes32 => bool)) public singleOrders;
+```
+
+Mapping of Safe owners to their authorized single orders, keyed by `H(ConditionalOrderParams)`.
+
+### swapGuards
+
+```solidity
+mapping(address => ISwapGuard) public swapGuards;
+```
+
+Mapping of Safe owners to their swap guards for additional order restrictions.
+
+### cabinet
+
+```solidity
+mapping(address => mapping(bytes32 => bytes32)) public cabinet;
+```
+
+On-chain storage slots for conditional orders. Used to store context-specific data like dynamic start times.
+
+## Data Structures
+
+### ConditionalOrderParams
+
+```solidity
+struct ConditionalOrderParams {
+    IConditionalOrder handler;
+    bytes32 salt;
+    bytes staticInput;
+}
+```
+
+<ParamField path="handler" type="IConditionalOrder" required>
+  The address of the conditional order handler contract (e.g., TWAP, StopLoss)
+</ParamField>
+
+<ParamField path="salt" type="bytes32" required>
+  A unique value to distinguish orders with the same handler and staticInput
+</ParamField>
+
+<ParamField path="staticInput" type="bytes" required>
+  ABI-encoded order-specific data that is known at creation time
+</ParamField>
+
+### PayloadStruct
+
+```solidity
+struct PayloadStruct {
+    bytes32[] proof;
+    ConditionalOrderParams params;
+    bytes offchainInput;
+}
+```
+
+<ParamField path="proof" type="bytes32[]" required>
+  Merkle proof for orders authorized via merkle root (empty array for single orders)
+</ParamField>
+
+<ParamField path="params" type="ConditionalOrderParams" required>
+  The conditional order parameters
+</ParamField>
+
+<ParamField path="offchainInput" type="bytes" required>
+  Dynamic off-chain data for order generation
+</ParamField>
+
+### Proof
+
+```solidity
+struct Proof {
+    uint256 location;
+    bytes data;
+}
+```
+
+<ParamField path="location" type="uint256" required>
+  Where to find the proofs:
+  - `0`: No proofs emitted
+  - `1`: Proofs are in the data field as an array
+</ParamField>
+
+<ParamField path="data" type="bytes" required>
+  The proof data payload
+</ParamField>
+
+## Functions
+
+### create
+
+Authorize a single conditional order.
+
+```solidity
+function create(
+    ConditionalOrderParams calldata params,
+    bool dispatch
+) public
+```
+
+<ParamField path="params" type="ConditionalOrderParams" required>
+  The parameters defining the conditional order
+</ParamField>
+
+<ParamField path="dispatch" type="bool" required>
+  Whether to emit a `ConditionalOrderCreated` event for watch towers to index
+</ParamField>
+
+<Warning>
+  Reverts with `InvalidHandler` if `params.handler` is the zero address.
+</Warning>
+
+#### Example
+
+```solidity
+// Create a TWAP order with event emission
+IConditionalOrder.ConditionalOrderParams memory params = IConditionalOrder.ConditionalOrderParams({
+    handler: IConditionalOrder(TWAP_ADDRESS),
+    salt: keccak256(abi.encodePacked(block.timestamp)),
+    staticInput: abi.encode(twapData)
+});
+
+composableCow.create(params, true); // dispatch = true to notify watch towers
+```
+
+### createWithContext
+
+Authorize a single conditional order and store a value in the cabinet.
+
+```solidity
+function createWithContext(
+    ConditionalOrderParams calldata params,
+    IValueFactory factory,
+    bytes calldata data,
+    bool dispatch
+) external
+```
+
+<ParamField path="params" type="ConditionalOrderParams" required>
+  The parameters defining the conditional order
+</ParamField>
+
+<ParamField path="factory" type="IValueFactory" required>
+  A factory contract to generate a value for cabinet storage
+</ParamField>
+
+<ParamField path="data" type="bytes" required>
+  Implementation-specific data passed to the factory
+</ParamField>
+
+<ParamField path="dispatch" type="bool" required>
+  Whether to emit a `ConditionalOrderCreated` event
+</ParamField>
+
+#### Example
+
+```solidity
+// Create a TWAP with dynamic start time
+composableCow.createWithContext(
+    params,
+    IValueFactory(TIMESTAMP_FACTORY),
+    "", // no data needed for timestamp factory
+    true
+);
+```
+
+### remove
+
+Remove authorization for a single conditional order.
+
+```solidity
+function remove(bytes32 singleOrderHash) external
+```
+
+<ParamField path="singleOrderHash" type="bytes32" required>
+  The hash of the conditional order to remove, computed via `hash(params)`
+</ParamField>
+
+#### Example
+
+```solidity
+bytes32 orderHash = composableCow.hash(params);
+composableCow.remove(orderHash);
+```
+
+### setRoot
+
+Set the merkle root for multiple conditional orders.
+
+```solidity
+function setRoot(
+    bytes32 root,
+    Proof calldata proof
+) public
+```
+
+<ParamField path="root" type="bytes32" required>
+  The merkle root of all conditional orders
+</ParamField>
+
+<ParamField path="proof" type="Proof" required>
+  Information about where to find merkle proofs
+</ParamField>
+
+#### Example
+
+```solidity
+// Set merkle root with proofs for watch tower indexing
+ComposableCoW.Proof memory proof = ComposableCoW.Proof({
+    location: 1,
+    data: abi.encode(allProofs)
+});
+
+composableCow.setRoot(merkleRoot, proof);
+```
+
+### setRootWithContext
+
+Set the merkle root and store a value in the cabinet.
+
+```solidity
+function setRootWithContext(
+    bytes32 root,
+    Proof calldata proof,
+    IValueFactory factory,
+    bytes calldata data
+) external
+```
+
+<ParamField path="root" type="bytes32" required>
+  The merkle root of all conditional orders
+</ParamField>
+
+<ParamField path="proof" type="Proof" required>
+  Information about where to find merkle proofs
+</ParamField>
+
+<ParamField path="factory" type="IValueFactory" required>
+  A factory contract to generate a value for cabinet storage
+</ParamField>
+
+<ParamField path="data" type="bytes" required>
+  Implementation-specific data passed to the factory
+</ParamField>
+
+<Note>
+  The cabinet value is stored at slot `bytes32(0)` for merkle root orders.
+</Note>
+
+### setSwapGuard
+
+Set a swap guard to add additional restrictions on orders.
+
+```solidity
+function setSwapGuard(ISwapGuard swapGuard) external
+```
+
+<ParamField path="swapGuard" type="ISwapGuard" required>
+  The swap guard contract address (or zero address to remove)
+</ParamField>
+
+#### Example
+
+```solidity
+// Set a receiver lock guard
+composableCow.setSwapGuard(ISwapGuard(RECEIVER_LOCK_ADDRESS));
+```
+
+### getTradeableOrderWithSignature
+
+Get a discrete order and signature for submission to CoW Protocol API.
+
+```solidity
+function getTradeableOrderWithSignature(
+    address owner,
+    ConditionalOrderParams calldata params,
+    bytes calldata offchainInput,
+    bytes32[] calldata proof
+) external view returns (
+    GPv2Order.Data memory order,
+    bytes memory signature
+)
+```
+
+<ParamField path="owner" type="address" required>
+  The Safe address that owns the conditional order
+</ParamField>
+
+<ParamField path="params" type="ConditionalOrderParams" required>
+  The conditional order parameters
+</ParamField>
+
+<ParamField path="offchainInput" type="bytes" required>
+  Dynamic off-chain input for order generation
+</ParamField>
+
+<ParamField path="proof" type="bytes32[]" required>
+  Merkle proof (empty array for single orders)
+</ParamField>
+
+<ResponseField name="order" type="GPv2Order.Data">
+  The discrete CoW Protocol order ready for submission
+</ResponseField>
+
+<ResponseField name="signature" type="bytes">
+  The EIP-1271 signature for the order
+</ResponseField>
+
+<Warning>
+  Reverts with `InterfaceNotSupported` if the handler doesn't implement `IConditionalOrderGenerator`.
+  
+  Reverts with `InvalidFallbackHandler` if the owner doesn't use `ExtensibleFallbackHandler`.
+  
+  Reverts with `SwapGuardRestricted` if a swap guard rejects the order.
+</Warning>
+
+#### Example
+
+```solidity
+(GPv2Order.Data memory order, bytes memory signature) = composableCow.getTradeableOrderWithSignature(
+    safeAddress,
+    params,
+    "", // no offchain input
+    new bytes32[](0) // single order, no proof
+);
+
+// Submit to CoW Protocol API
+```
+
+### isValidSafeSignature
+
+Verify an order signature (called by CoW Protocol during settlement).
+
+```solidity
+function isValidSafeSignature(
+    Safe safe,
+    address sender,
+    bytes32 _hash,
+    bytes32 _domainSeparator,
+    bytes32 typeHash,
+    bytes calldata encodeData,
+    bytes calldata payload
+) external view returns (bytes4 magic)
+```
+
+<ParamField path="safe" type="Safe" required>
+  The Safe contract that owns the order
+</ParamField>
+
+<ParamField path="sender" type="address" required>
+  The msg.sender of the parent call
+</ParamField>
+
+<ParamField path="_hash" type="bytes32" required>
+  The EIP-712 hash of the order
+</ParamField>
+
+<ParamField path="_domainSeparator" type="bytes32" required>
+  The CoW Protocol domain separator
+</ParamField>
+
+<ParamField path="typeHash" type="bytes32" required>
+  The GPv2Order type hash (unused in this implementation)
+</ParamField>
+
+<ParamField path="encodeData" type="bytes" required>
+  The ABI-encoded GPv2Order.Data
+</ParamField>
+
+<ParamField path="payload" type="bytes" required>
+  The ABI-encoded PayloadStruct
+</ParamField>
+
+<ResponseField name="magic" type="bytes4">
+  Returns `ERC1271.isValidSignature.selector` (0x1626ba7e) if valid
+</ResponseField>
+
+<Warning>
+  Reverts with `ProofNotAuthed` if merkle proof is invalid.
+  
+  Reverts with `SingleOrderNotAuthed` if single order is not authorized.
+  
+  Reverts with `SwapGuardRestricted` if swap guard rejects the order.
+</Warning>
+
+### hash
+
+Compute the hash of conditional order parameters.
+
+```solidity
+function hash(
+    ConditionalOrderParams memory params
+) public pure returns (bytes32)
+```
+
+<ParamField path="params" type="ConditionalOrderParams" required>
+  The conditional order parameters to hash
+</ParamField>
+
+<ResponseField name="return" type="bytes32">
+  The keccak256 hash of the ABI-encoded params
+</ResponseField>
+
+#### Example
+
+```solidity
+bytes32 orderHash = composableCow.hash(params);
+bool isAuthorized = composableCow.singleOrders(safeAddress, orderHash);
+```
+
+## Events
+
+### MerkleRootSet
+
+```solidity
+event MerkleRootSet(
+    address indexed owner,
+    bytes32 root,
+    Proof proof
+);
+```
+
+Emitted when a Safe sets a new merkle root.
+
+<ParamField path="owner" type="address">
+  The Safe address that set the root
+</ParamField>
+
+<ParamField path="root" type="bytes32">
+  The new merkle root
+</ParamField>
+
+<ParamField path="proof" type="Proof">
+  Information about where to find proofs
+</ParamField>
+
+### ConditionalOrderCreated
+
+```solidity
+event ConditionalOrderCreated(
+    address indexed owner,
+    ConditionalOrderParams params
+);
+```
+
+Emitted when a single conditional order is created with `dispatch = true`.
+
+<ParamField path="owner" type="address">
+  The Safe address that created the order
+</ParamField>
+
+<ParamField path="params" type="ConditionalOrderParams">
+  The conditional order parameters
+</ParamField>
+
+### SwapGuardSet
+
+```solidity
+event SwapGuardSet(
+    address indexed owner,
+    ISwapGuard swapGuard
+);
+```
+
+Emitted when a Safe sets or updates their swap guard.
+
+<ParamField path="owner" type="address">
+  The Safe address that set the guard
+</ParamField>
+
+<ParamField path="swapGuard" type="ISwapGuard">
+  The swap guard contract address
+</ParamField>
+
+## Errors
+
+### ProofNotAuthed
+
+```solidity
+error ProofNotAuthed();
+```
+
+Thrown when a merkle proof verification fails.
+
+### SingleOrderNotAuthed
+
+```solidity
+error SingleOrderNotAuthed();
+```
+
+Thrown when a single order has not been authorized via `create()`.
+
+### SwapGuardRestricted
+
+```solidity
+error SwapGuardRestricted();
+```
+
+Thrown when a swap guard rejects an order.
+
+### InvalidHandler
+
+```solidity
+error InvalidHandler();
+```
+
+Thrown when attempting to create an order with a zero address handler.
+
+### InvalidFallbackHandler
+
+```solidity
+error InvalidFallbackHandler();
+```
+
+Thrown when the Safe doesn't have the correct fallback handler configured.
+
+### InterfaceNotSupported
+
+```solidity
+error InterfaceNotSupported();
+```
+
+Thrown when a handler doesn't implement the required `IConditionalOrderGenerator` interface.
+
+## Usage Patterns
+
+### Single Order Creation
+
+```solidity
+// 1. Create the conditional order
+composableCow.create(params, true);
+
+// 2. Approve tokens
+sellToken.approve(GPV2_VAULT_RELAYER, totalAmount);
+
+// 3. Watch tower will automatically query and submit orders
+```
+
+### Merkle Root Creation
+
+```solidity
+// 1. Build merkle tree from multiple orders
+bytes32[] memory leaves = new bytes32[](orders.length);
+for (uint i = 0; i < orders.length; i++) {
+    leaves[i] = keccak256(bytes.concat(composableCow.hash(orders[i])));
+}
+
+// 2. Calculate merkle root
+bytes32 root = calculateMerkleRoot(leaves);
+
+// 3. Set the root
+composableCow.setRoot(root, proof);
+
+// 4. Approve tokens
+sellToken.approve(GPV2_VAULT_RELAYER, totalAmount);
+```
+
+### Order Cancellation
+
+```solidity
+// Single order
+bytes32 orderHash = composableCow.hash(params);
+composableCow.remove(orderHash);
+
+// Merkle tree order: update the tree and set new root
+composableCow.setRoot(newRoot, proof);
+```
+
+<Note>
+  All state-changing functions must be called from the Safe contract context, typically via a Safe transaction.
+</Note>

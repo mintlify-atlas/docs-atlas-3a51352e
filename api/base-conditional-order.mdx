@@ -1,0 +1,555 @@
+---
+title: 'BaseConditionalOrder'
+description: 'Abstract base contract for implementing conditional order types'
+---
+
+The `BaseConditionalOrder` abstract contract provides the foundational logic for creating custom conditional order types. It implements the `IConditionalOrderGenerator` interface and enforces order verification, allowing developers to focus solely on implementing the order generation logic.
+
+## Contract Overview
+
+`BaseConditionalOrder` is designed to be inherited by order type implementations like TWAP, StopLoss, and GoodAfterTime. It handles the verification flow and provides a clean interface for order generation.
+
+### Key Features
+
+- Automatic order hash verification
+- ERC-165 interface support
+- Standardized error handling
+- Separation of verification and generation logic
+
+## Inheritance Structure
+
+```solidity
+abstract contract BaseConditionalOrder is IConditionalOrderGenerator {
+    // Implementation
+}
+```
+
+Your custom order type should inherit from this contract:
+
+```solidity
+contract MyCustomOrder is BaseConditionalOrder {
+    // Your implementation
+}
+```
+
+## Functions to Implement
+
+### getTradeableOrder
+
+Generate a discrete CoW Protocol order from the conditional order parameters.
+
+```solidity
+function getTradeableOrder(
+    address owner,
+    address sender,
+    bytes32 ctx,
+    bytes calldata staticInput,
+    bytes calldata offchainInput
+) public view virtual override returns (GPv2Order.Data memory)
+```
+
+<ParamField path="owner" type="address" required>
+  The Safe address that owns the conditional order
+</ParamField>
+
+<ParamField path="sender" type="address" required>
+  The address calling `getTradeableOrderWithSignature` (typically a watch tower)
+</ParamField>
+
+<ParamField path="ctx" type="bytes32" required>
+  The context key for cabinet storage:
+  - `bytes32(0)` if using merkle tree authorization
+  - `H(params)` if using single order authorization
+</ParamField>
+
+<ParamField path="staticInput" type="bytes" required>
+  Order-specific data that was set at creation time. Decode this to your order's data structure.
+</ParamField>
+
+<ParamField path="offchainInput" type="bytes" required>
+  Dynamic off-chain data for order generation (often empty, but can be used for additional parameters)
+</ParamField>
+
+<ResponseField name="return" type="GPv2Order.Data">
+  A valid CoW Protocol order. Must revert with `OrderNotValid` if conditions are not met.
+</ResponseField>
+
+<Warning>
+  You **must** revert with `IConditionalOrder.OrderNotValid(reason)` if the order conditions are not currently met. Use the specialized polling errors for better watch tower integration:
+  
+  - `PollTryNextBlock(reason)`: Try again at the next block
+  - `PollTryAtBlock(blockNumber, reason)`: Try again at a specific block
+  - `PollTryAtEpoch(timestamp, reason)`: Try again at a specific timestamp
+  - `PollNever(reason)`: Remove this order from polling (completed or invalid)
+</Warning>
+
+#### Example Implementation
+
+```solidity
+function getTradeableOrder(
+    address owner,
+    address,
+    bytes32,
+    bytes calldata staticInput,
+    bytes calldata
+) public view override returns (GPv2Order.Data memory) {
+    // 1. Decode your order data
+    MyOrderData memory orderData = abi.decode(staticInput, (MyOrderData));
+    
+    // 2. Validate conditions
+    if (block.timestamp < orderData.startTime) {
+        revert IConditionalOrder.PollTryAtEpoch(
+            orderData.startTime,
+            "Order not started yet"
+        );
+    }
+    
+    if (block.timestamp > orderData.endTime) {
+        revert IConditionalOrder.PollNever("Order expired");
+    }
+    
+    // 3. Check order-specific conditions
+    if (!_checkCustomCondition(orderData)) {
+        revert IConditionalOrder.OrderNotValid("Custom condition not met");
+    }
+    
+    // 4. Generate and return the order
+    return GPv2Order.Data({
+        sellToken: orderData.sellToken,
+        buyToken: orderData.buyToken,
+        receiver: orderData.receiver,
+        sellAmount: orderData.sellAmount,
+        buyAmount: orderData.buyAmount,
+        validTo: uint32(block.timestamp + 5 minutes),
+        appData: orderData.appData,
+        feeAmount: 0,
+        kind: GPv2Order.KIND_SELL,
+        partiallyFillable: false,
+        sellTokenBalance: GPv2Order.BALANCE_ERC20,
+        buyTokenBalance: GPv2Order.BALANCE_ERC20
+    });
+}
+```
+
+## Implemented Functions
+
+These functions are already implemented by `BaseConditionalOrder` and should not be overridden unless you have specific requirements.
+
+### verify
+
+Verify that a proposed order matches the conditional order logic.
+
+```solidity
+function verify(
+    address owner,
+    address sender,
+    bytes32 _hash,
+    bytes32 domainSeparator,
+    bytes32 ctx,
+    bytes calldata staticInput,
+    bytes calldata offchainInput,
+    GPv2Order.Data calldata
+) external view override
+```
+
+<ParamField path="owner" type="address" required>
+  The Safe address that owns the order
+</ParamField>
+
+<ParamField path="sender" type="address" required>
+  The msg.sender from the parent call
+</ParamField>
+
+<ParamField path="_hash" type="bytes32" required>
+  The EIP-712 hash of the order being verified
+</ParamField>
+
+<ParamField path="domainSeparator" type="bytes32" required>
+  The CoW Protocol domain separator
+</ParamField>
+
+<ParamField path="ctx" type="bytes32" required>
+  The context key for cabinet storage
+</ParamField>
+
+<ParamField path="staticInput" type="bytes" required>
+  The static order parameters
+</ParamField>
+
+<ParamField path="offchainInput" type="bytes" required>
+  Dynamic off-chain input
+</ParamField>
+
+<Note>
+  The last parameter (`GPv2Order.Data calldata`) is intentionally ignored by `BaseConditionalOrder` because it generates its own order via `getTradeableOrder()` and verifies that the generated order's hash matches `_hash`.
+</Note>
+
+<Warning>
+  Reverts with `OrderNotValid("invalid hash")` if the generated order's hash doesn't match the provided hash.
+</Warning>
+
+**Implementation:**
+
+```solidity
+function verify(
+    address owner,
+    address sender,
+    bytes32 _hash,
+    bytes32 domainSeparator,
+    bytes32 ctx,
+    bytes calldata staticInput,
+    bytes calldata offchainInput,
+    GPv2Order.Data calldata
+) external view override {
+    // Generate the order using the custom implementation
+    GPv2Order.Data memory generatedOrder = getTradeableOrder(
+        owner,
+        sender,
+        ctx,
+        staticInput,
+        offchainInput
+    );
+
+    // Verify the hash matches
+    if (!(_hash == GPv2Order.hash(generatedOrder, domainSeparator))) {
+        revert IConditionalOrder.OrderNotValid(INVALID_HASH);
+    }
+}
+```
+
+### supportsInterface
+
+ERC-165 interface detection.
+
+```solidity
+function supportsInterface(
+    bytes4 interfaceId
+) external view virtual override returns (bool)
+```
+
+<ParamField path="interfaceId" type="bytes4" required>
+  The interface identifier to check
+</ParamField>
+
+<ResponseField name="return" type="bool">
+  Returns `true` for `IConditionalOrderGenerator` and `IERC165` interface IDs
+</ResponseField>
+
+**Implementation:**
+
+```solidity
+function supportsInterface(bytes4 interfaceId) external view virtual override returns (bool) {
+    return interfaceId == type(IConditionalOrderGenerator).interfaceId
+        || interfaceId == type(IERC165).interfaceId;
+}
+```
+
+<Note>
+  You can override this function to add support for additional interfaces, but make sure to call the parent implementation:
+  
+  ```solidity
+  function supportsInterface(bytes4 interfaceId) external view override returns (bool) {
+      return interfaceId == type(IMyCustomInterface).interfaceId
+          || super.supportsInterface(interfaceId);
+  }
+  ```
+</Note>
+
+## Error Handling
+
+Use the standard error types from `IConditionalOrder` to communicate order status:
+
+### OrderNotValid
+
+```solidity
+error OrderNotValid(string reason);
+```
+
+Throw this when the order conditions are not met but may be met in the future.
+
+```solidity
+if (currentPrice < targetPrice) {
+    revert IConditionalOrder.OrderNotValid("Price below threshold");
+}
+```
+
+### PollTryNextBlock
+
+```solidity
+error PollTryNextBlock(string reason);
+```
+
+Signal to watch towers to check again at the next block.
+
+```solidity
+if (block.timestamp < nextValidTime) {
+    revert IConditionalOrder.PollTryNextBlock("Not valid yet");
+}
+```
+
+### PollTryAtBlock
+
+```solidity
+error PollTryAtBlock(uint256 blockNumber, string reason);
+```
+
+Signal to watch towers to check again at a specific block number.
+
+```solidity
+uint256 targetBlock = block.number + 100;
+revert IConditionalOrder.PollTryAtBlock(targetBlock, "Check in 100 blocks");
+```
+
+### PollTryAtEpoch
+
+```solidity
+error PollTryAtEpoch(uint256 timestamp, string reason);
+```
+
+Signal to watch towers to check again at a specific timestamp. This is the most commonly used error for time-based conditions.
+
+```solidity
+if (block.timestamp < startTime) {
+    revert IConditionalOrder.PollTryAtEpoch(startTime, "Order starts later");
+}
+```
+
+### PollNever
+
+```solidity
+error PollNever(string reason);
+```
+
+Signal to watch towers to stop polling this order permanently (order completed or will never be valid).
+
+```solidity
+if (numPartsExecuted >= totalParts) {
+    revert IConditionalOrder.PollNever("All parts executed");
+}
+
+if (block.timestamp > expiryTime) {
+    revert IConditionalOrder.PollNever("Order expired");
+}
+```
+
+## Complete Example: Simple Stop Loss Order
+
+Here's a complete example of implementing a stop loss order:
+
+```solidity
+// SPDX-License-Identifier: GPL-3.0
+pragma solidity ^0.8.0;
+
+import {BaseConditionalOrder} from "composable-cow/BaseConditionalOrder.sol";
+import {IConditionalOrder} from "composable-cow/interfaces/IConditionalOrder.sol";
+import {GPv2Order, IERC20} from "cowprotocol/contracts/libraries/GPv2Order.sol";
+import {IAggregatorV3Interface} from "./interfaces/IAggregatorV3Interface.sol";
+
+contract SimpleStopLoss is BaseConditionalOrder {
+    struct Data {
+        IERC20 sellToken;
+        IERC20 buyToken;
+        uint256 sellAmount;
+        uint256 buyAmount;
+        address receiver;
+        IAggregatorV3Interface oracle;
+        int256 strikePrice;  // Trigger when price drops below this
+        bool hasExecuted;
+    }
+
+    function getTradeableOrder(
+        address owner,
+        address,
+        bytes32 ctx,
+        bytes calldata staticInput,
+        bytes calldata
+    ) public view override returns (GPv2Order.Data memory) {
+        // Decode the stop loss parameters
+        Data memory data = abi.decode(staticInput, (Data));
+
+        // Check if already executed (using cabinet for state)
+        // In a real implementation, you'd store execution state
+        
+        // Get current price from oracle
+        (, int256 currentPrice,,,) = data.oracle.latestRoundData();
+
+        // Only trigger if price has dropped below strike
+        if (currentPrice >= data.strikePrice) {
+            revert IConditionalOrder.PollTryNextBlock(
+                "Price above strike - waiting for trigger"
+            );
+        }
+
+        // Price has dropped, execute the stop loss
+        return GPv2Order.Data({
+            sellToken: data.sellToken,
+            buyToken: data.buyToken,
+            receiver: data.receiver == address(0) ? owner : data.receiver,
+            sellAmount: data.sellAmount,
+            buyAmount: data.buyAmount,  // This is the minimum acceptable
+            validTo: uint32(block.timestamp + 5 minutes),
+            appData: bytes32(0),
+            feeAmount: 0,
+            kind: GPv2Order.KIND_SELL,
+            partiallyFillable: false,
+            sellTokenBalance: GPv2Order.BALANCE_ERC20,
+            buyTokenBalance: GPv2Order.BALANCE_ERC20
+        });
+    }
+}
+```
+
+## Best Practices
+
+### 1. Use Appropriate Error Types
+
+Choose the right error type to help watch towers optimize polling:
+
+```solidity
+// Good: Precise timing
+if (block.timestamp < startTime) {
+    revert IConditionalOrder.PollTryAtEpoch(startTime, "Not started");
+}
+
+// Less optimal: Generic error
+if (block.timestamp < startTime) {
+    revert IConditionalOrder.OrderNotValid("Not started");
+}
+```
+
+### 2. Validate Input Data Early
+
+Perform validation in `getTradeableOrder` to catch issues:
+
+```solidity
+function getTradeableOrder(...) public view override returns (GPv2Order.Data memory) {
+    Data memory data = abi.decode(staticInput, (Data));
+    
+    // Validate
+    if (address(data.sellToken) == address(0)) {
+        revert IConditionalOrder.OrderNotValid("Invalid sell token");
+    }
+    
+    if (data.sellAmount == 0) {
+        revert IConditionalOrder.OrderNotValid("Zero sell amount");
+    }
+    
+    // ... rest of implementation
+}
+```
+
+### 3. Use Cabinet for Dynamic State
+
+Access on-chain storage via the `ctx` parameter:
+
+```solidity
+function getTradeableOrder(
+    address owner,
+    address,
+    bytes32 ctx,
+    bytes calldata staticInput,
+    bytes calldata
+) public view override returns (GPv2Order.Data memory) {
+    Data memory data = abi.decode(staticInput, (Data));
+    
+    // Get dynamic start time from cabinet
+    if (data.t0 == 0) {
+        IComposableCoW composableCow = IComposableCoW(msg.sender);
+        data.t0 = uint256(composableCow.cabinet(owner, ctx));
+    }
+    
+    // ... rest of implementation
+}
+```
+
+### 4. Ensure Unique Order Hashes
+
+Make sure each generated order has a unique hash (typically via `validTo`):
+
+```solidity
+// Good: Each part has unique validTo
+validTo: uint32(startTime + (partIndex + 1) * frequency)
+
+// Bad: Same validTo for multiple orders
+validTo: uint32(startTime + totalDuration)
+```
+
+### 5. Handle Edge Cases
+
+Consider all possible states:
+
+```solidity
+// Check if order has finished
+if (currentPart >= totalParts) {
+    revert IConditionalOrder.PollNever("All parts completed");
+}
+
+// Check if order hasn't started
+if (block.timestamp < startTime) {
+    revert IConditionalOrder.PollTryAtEpoch(startTime, "Not started");
+}
+
+// Check if outside validity window
+if (block.timestamp > validUntil) {
+    revert IConditionalOrder.PollTryAtEpoch(nextValidTime, "Outside window");
+}
+```
+
+## Testing Your Implementation
+
+When testing your custom order type:
+
+1. Test that `verify()` correctly validates generated orders
+2. Test all error conditions and ensure proper error types are thrown
+3. Test edge cases (boundary timestamps, zero amounts, etc.)
+4. Test that order hashes are unique when expected
+5. Test integration with `ComposableCoW`
+
+```solidity
+function test_GetTradeableOrder_Success() public {
+    // Setup
+    MyOrder.Data memory data = MyOrder.Data({...});
+    bytes memory staticInput = abi.encode(data);
+    
+    // Execute
+    GPv2Order.Data memory order = myOrder.getTradeableOrder(
+        owner,
+        address(0),
+        bytes32(0),
+        staticInput,
+        ""
+    );
+    
+    // Assert
+    assertEq(order.sellAmount, expectedAmount);
+    // ... more assertions
+}
+
+function test_GetTradeableOrder_RevertsBeforeStart() public {
+    // Setup order with future start time
+    MyOrder.Data memory data = MyOrder.Data({
+        startTime: block.timestamp + 1 hours,
+        ...
+    });
+    bytes memory staticInput = abi.encode(data);
+    
+    // Expect specific error
+    vm.expectRevert(
+        abi.encodeWithSelector(
+            IConditionalOrder.PollTryAtEpoch.selector,
+            data.startTime,
+            "Not started"
+        )
+    );
+    
+    // Execute
+    myOrder.getTradeableOrder(owner, address(0), bytes32(0), staticInput, "");
+}
+```
+
+## See Also
+
+- [ComposableCoW](/api/composable-cow) - Main contract for order management
+- [TWAP Orders](/order-types/twap) - Example implementation
+- [StopLoss Orders](/order-types/stop-loss) - Example implementation
+- [IConditionalOrder Interface](https://github.com/cowprotocol/composable-cow/blob/main/src/interfaces/IConditionalOrder.sol) - Full interface specification

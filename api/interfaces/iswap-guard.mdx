@@ -1,0 +1,236 @@
+---
+title: ISwapGuard
+description: Interface for restricting CoW Protocol settlements using ComposableCoW
+---
+
+## Overview
+
+The `ISwapGuard` interface defines a mechanism to restrict which orders can be settled via CoW Protocol for accounts using ComposableCoW. Guards provide additional security and control over order execution.
+
+**Contract:** `src/interfaces/ISwapGuard.sol`
+
+## Interface
+
+```solidity
+interface ISwapGuard is IERC165 {
+    function verify(
+        GPv2Order.Data calldata order,
+        bytes32 ctx,
+        IConditionalOrder.ConditionalOrderParams calldata params,
+        bytes calldata offchainInput
+    ) external view returns (bool);
+}
+```
+
+## Functions
+
+### verify
+
+Verifies that an order is allowed to be settled via CoW Protocol.
+
+```solidity
+function verify(
+    GPv2Order.Data calldata order,
+    bytes32 ctx,
+    IConditionalOrder.ConditionalOrderParams calldata params,
+    bytes calldata offchainInput
+) external view returns (bool);
+```
+
+<ParamField path="order" type="GPv2Order.Data">
+  The CoW Protocol order to verify before settlement
+</ParamField>
+
+<ParamField path="ctx" type="bytes32">
+  The context key of the order: `bytes32(0)` if using merkle tree, otherwise `H(params)` for cabinet lookup
+</ParamField>
+
+<ParamField path="params" type="IConditionalOrder.ConditionalOrderParams">
+  The conditional order parameters containing handler, salt, and static input
+</ParamField>
+
+<ParamField path="offchainInput" type="bytes">
+  Any off-chain input to verify (implementation-specific)
+</ParamField>
+
+<ResponseField name="allowed" type="bool">
+  Returns `true` if the order is allowed to be settled, `false` otherwise
+</ResponseField>
+
+## Implementation Example
+
+### BaseSwapGuard
+
+Abstract base contract for implementing swap guards:
+
+```solidity
+abstract contract BaseSwapGuard is ISwapGuard {
+    function supportsInterface(bytes4 interfaceId) 
+        external view virtual override returns (bool) 
+    {
+        return interfaceId == type(ISwapGuard).interfaceId
+            || interfaceId == type(IERC165).interfaceId;
+    }
+}
+```
+
+### ReceiverLock Example
+
+A guard that only allows orders where the receiver is set to `address(0)` (self):
+
+```solidity
+contract ReceiverLock is BaseSwapGuard {
+    /**
+     * Only allow orders with a receiver of 0x0 (ie. self)
+     * @param order The order being verified
+     */
+    function verify(
+        GPv2Order.Data calldata order,
+        bytes32,
+        IConditionalOrder.ConditionalOrderParams calldata,
+        bytes calldata
+    ) external pure override returns (bool) {
+        return order.receiver == address(0);
+    }
+}
+```
+
+This guard ensures that all proceeds from the trade are returned to the Safe itself, preventing potential fund theft.
+
+### Custom Token Whitelist Guard
+
+Example of a guard that restricts trading to whitelisted tokens:
+
+```solidity
+contract TokenWhitelistGuard is BaseSwapGuard {
+    mapping(address => bool) public allowedTokens;
+    
+    constructor(address[] memory tokens) {
+        for (uint256 i = 0; i < tokens.length; i++) {
+            allowedTokens[tokens[i]] = true;
+        }
+    }
+    
+    function verify(
+        GPv2Order.Data calldata order,
+        bytes32,
+        IConditionalOrder.ConditionalOrderParams calldata,
+        bytes calldata
+    ) external view override returns (bool) {
+        return allowedTokens[address(order.sellToken)] 
+            && allowedTokens[address(order.buyToken)];
+    }
+}
+```
+
+### Amount Limit Guard
+
+Example of a guard that enforces maximum trade amounts:
+
+```solidity
+contract AmountLimitGuard is BaseSwapGuard {
+    uint256 public immutable maxSellAmount;
+    
+    constructor(uint256 _maxSellAmount) {
+        maxSellAmount = _maxSellAmount;
+    }
+    
+    function verify(
+        GPv2Order.Data calldata order,
+        bytes32,
+        IConditionalOrder.ConditionalOrderParams calldata,
+        bytes calldata
+    ) external view override returns (bool) {
+        return order.sellAmount <= maxSellAmount;
+    }
+}
+```
+
+## Use Cases
+
+### Security
+
+- **Receiver Lock**: Ensure funds always return to the Safe
+- **Token Whitelist**: Restrict trading to approved tokens only
+- **Amount Limits**: Cap maximum trade sizes
+- **Time-based Restrictions**: Only allow trades during specific hours
+
+### Compliance
+
+- **KYC/AML Checks**: Verify counterparties meet requirements
+- **Geographic Restrictions**: Block trades from certain jurisdictions
+- **Reporting**: Log all trades for audit trails
+
+### Risk Management
+
+- **Slippage Protection**: Verify price execution is within bounds
+- **Exposure Limits**: Prevent over-exposure to specific assets
+- **Circuit Breakers**: Halt trading during abnormal market conditions
+
+## Integration with ComposableCoW
+
+Swap guards are set when creating a conditional order:
+
+```solidity
+// Create a conditional order with a receiver lock guard
+ISwapGuard guard = ISwapGuard(address(receiverLockGuard));
+
+composableCow.create(
+    IConditionalOrder.ConditionalOrderParams({
+        handler: IConditionalOrder(orderHandler),
+        salt: keccak256("unique-salt"),
+        staticInput: abi.encode(orderData)
+    }),
+    true  // dispatch = true
+);
+
+// Set the guard for the Safe
+composableCow.setSwapGuard(guard);
+```
+
+The guard's `verify()` function is called during order validation:
+
+```solidity
+// Inside ComposableCoW.isValidSignature()
+if (address(swapGuard) != address(0)) {
+    if (!swapGuard.verify(order, ctx, params, offchainInput)) {
+        revert OrderNotValid("guard verification failed");
+    }
+}
+```
+
+## Best Practices
+
+<Tip>
+  **Always inherit from BaseSwapGuard** to ensure proper ERC-165 support and interface compliance.
+</Tip>
+
+<Warning>
+  **Guards are security-critical** - thoroughly test and audit any custom guard implementations before deploying to production.
+</Warning>
+
+<Note>
+  **Gas efficiency matters** - Guards are called during order validation, so keep the `verify()` function as gas-efficient as possible.
+</Note>
+
+### Implementation Guidelines
+
+1. **Pure or View Only**: Guards should not modify state
+2. **Deterministic**: Same inputs should always produce same result
+3. **Gas Efficient**: Minimize computation in `verify()`
+4. **Clear Failure Modes**: Return `false` for invalid orders
+5. **ERC-165 Support**: Properly implement `supportsInterface()`
+
+### Security Considerations
+
+- Guards cannot prevent malicious order handlers from being used
+- Guards check orders at validation time, not creation time
+- Multiple guards require multiple checks (use carefully)
+- Consider edge cases like zero amounts, same token swaps, etc.
+
+## See Also
+
+- [Swap Guards Guide](/advanced/swap-guards) - Implementation guide and examples
+- [ComposableCoW](/api/composable-cow) - Main contract integration
+- [IConditionalOrder](/api/interfaces/iconditional-order) - Order interface
+- [Security Best Practices](/security/best-practices) - Security guidelines

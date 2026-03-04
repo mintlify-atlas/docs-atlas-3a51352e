@@ -1,0 +1,205 @@
+---
+title: "Good After Time"
+description: "Time-delayed conditional order with optional price checking"
+---
+
+## Overview
+
+Good After Time (GAT) conditional orders allow for placing an order that becomes valid only after a certain time and has an optional minimum `sellAmount` determined by a price checker. The actual `buyAmount` is determined by off-chain input, which allows for placing multiple orders with different buy amounts. To prevent multiple fills, a `minSellBalance` check is performed before the order is placed.
+
+## Data Structure
+
+The Good After Time order is defined by the following parameters:
+
+<ParamField path="sellToken" type="IERC20" required>
+  The token to be sold
+</ParamField>
+
+<ParamField path="buyToken" type="IERC20" required>
+  The token to be bought
+</ParamField>
+
+<ParamField path="receiver" type="address" required>
+  The account that should receive the proceeds of the trade
+</ParamField>
+
+<ParamField path="sellAmount" type="uint256" required>
+  The amount of sell tokens to trade
+</ParamField>
+
+<ParamField path="minSellBalance" type="uint256" required>
+  The minimum balance of sell tokens the owner must have for the order to be valid. Used to prevent multiple fills.
+</ParamField>
+
+<ParamField path="startTime" type="uint256" required>
+  The UNIX timestamp when the order becomes valid
+</ParamField>
+
+<ParamField path="endTime" type="uint256" required>
+  The UNIX timestamp when the order expires
+</ParamField>
+
+<ParamField path="allowPartialFill" type="bool" required>
+  Whether solvers are allowed to partially fill the order
+</ParamField>
+
+<ParamField path="priceCheckerPayload" type="bytes" required>
+  ABI-encoded `PriceCheckerPayload` struct (can be empty if no price checking is required)
+</ParamField>
+
+<ParamField path="appData" type="bytes32" required>
+  The IPFS hash of the appData associated with the order
+</ParamField>
+
+## PriceCheckerPayload Structure
+
+If price checking is enabled, the `priceCheckerPayload` should contain:
+
+<ParamField path="checker" type="IExpectedOutCalculator" required>
+  A Milkman-compatible price checker contract that implements `getExpectedOut`
+</ParamField>
+
+<ParamField path="payload" type="bytes" required>
+  Additional data to pass to the price checker
+</ParamField>
+
+<ParamField path="allowedSlippage" type="uint256" required>
+  The maximum allowed slippage in basis points (e.g., 100 = 1%)
+</ParamField>
+
+## Function: getTradeableOrder
+
+```solidity
+function getTradeableOrder(
+    address owner,
+    address,
+    bytes32,
+    bytes calldata staticInput,
+    bytes calldata offchainInput
+) public view override returns (GPv2Order.Data memory order)
+```
+
+Returns a tradeable order if the time conditions are met, the balance is sufficient, and the price check passes (if enabled).
+
+### Parameters
+
+- `owner`: The owner of the conditional order
+- `staticInput`: ABI-encoded `GoodAfterTime.Data` struct
+- `offchainInput`: ABI-encoded `uint256` representing the desired buy amount
+
+### Returns
+
+- `order`: A `GPv2Order.Data` struct representing the good after time order
+
+### Behavior
+
+1. Decodes the `staticInput` into a `GoodAfterTime.Data` struct
+2. Validates that the current time is at or after `startTime`
+3. Validates that the owner's balance of `sellToken` is at least `minSellBalance`
+4. Decodes the `offchainInput` to get the `buyAmount`
+5. If `priceCheckerPayload` is not empty:
+   - Decodes the price checker parameters
+   - Calls the price checker to get the expected output
+   - Validates that the `buyAmount` meets the minimum after slippage
+6. Returns a sell order with the specified parameters
+
+## Error Conditions
+
+### PollTryAtEpoch
+
+The order will revert with `PollTryAtEpoch` in the following case:
+
+<ResponseField name="too early" type="string">
+  **Error**: `"too early"`
+  
+  **Cause**: The current block timestamp is before `startTime`. The watch tower is instructed to try again at `startTime`.
+  
+  **Retry**: Poll again at the specified epoch (`startTime`)
+</ResponseField>
+
+### OrderNotValid
+
+The order will revert with `OrderNotValid` in the following case:
+
+<ResponseField name="balance insufficient" type="string">
+  **Error**: `"balance insufficient"`
+  
+  **Cause**: The owner's balance of `sellToken` is less than `minSellBalance`
+</ResponseField>
+
+### PollTryNextBlock
+
+The order will revert with `PollTryNextBlock` in the following case:
+
+<ResponseField name="price checker failed" type="string">
+  **Error**: `"price checker failed"`
+  
+  **Cause**: The `buyAmount` from off-chain input is less than the minimum required amount after accounting for slippage. The watch tower should poll again in the next block.
+</ResponseField>
+
+## Example Usage
+
+### Without Price Checker
+
+```solidity
+GoodAfterTime.Data memory gatData = GoodAfterTime.Data({
+    sellToken: IERC20(0x...), // USDC
+    buyToken: IERC20(0x...), // DAI
+    receiver: 0x...,
+    sellAmount: 1000e6, // 1000 USDC
+    minSellBalance: 1000e6, // Need at least 1000 USDC
+    startTime: 1640000000, // Start after this time
+    endTime: 1640086400, // Expire after 24 hours
+    allowPartialFill: false,
+    priceCheckerPayload: "", // No price checking
+    appData: 0x...
+});
+
+bytes memory staticInput = abi.encode(gatData);
+bytes memory offchainInput = abi.encode(uint256(990e18)); // Want 990 DAI
+```
+
+### With Price Checker
+
+```solidity
+GoodAfterTime.PriceCheckerPayload memory priceCheck = GoodAfterTime.PriceCheckerPayload({
+    checker: IExpectedOutCalculator(0x...), // Milkman price checker
+    payload: "", // Additional data for checker
+    allowedSlippage: 100 // 1% slippage tolerance
+});
+
+GoodAfterTime.Data memory gatData = GoodAfterTime.Data({
+    sellToken: IERC20(0x...), // USDC
+    buyToken: IERC20(0x...), // DAI
+    receiver: 0x...,
+    sellAmount: 1000e6,
+    minSellBalance: 1000e6,
+    startTime: 1640000000,
+    endTime: 1640086400,
+    allowPartialFill: false,
+    priceCheckerPayload: abi.encode(priceCheck),
+    appData: 0x...
+});
+
+bytes memory staticInput = abi.encode(gatData);
+bytes memory offchainInput = abi.encode(uint256(990e18));
+```
+
+## Important Notes
+
+- **Dynamic Buy Amount**: The `buyAmount` is provided via off-chain input, allowing different buy amounts for each submission
+- **Unique Order UIDs**: Changing the `buyAmount` changes the `orderUid`, allowing multiple orders to be placed
+- **Replay Protection**: The `minSellBalance` check prevents the order from being filled multiple times
+- **Price Checking**: Integrated with Milkman price checkers for optional price validation
+- **Zero Fees**: Good After Time orders use zero fees (fees are handled by the protocol)
+- **Sell Orders Only**: This order type only creates sell orders
+
+## Price Checker Formula
+
+When price checking is enabled, the validation formula is:
+
+```solidity
+buyAmount >= (expectedOut * (MAX_BPS - allowedSlippage)) / MAX_BPS
+```
+
+Where `MAX_BPS = 10000` (basis points).

@@ -1,0 +1,149 @@
+---
+title: "Perpetual Stable Swap"
+description: "Automated market maker for 1:1 stable token swaps"
+---
+
+## Overview
+
+Perpetual Stable Swap is a conditional order type that automatically provides liquidity for swapping between two stable tokens at a 1:1 exchange rate (accounting for decimals and an optional spread). The order is always willing to trade whichever of the two tokens it has more of, effectively acting as an automated market maker.
+
+## Data Structure
+
+The Perpetual Stable Swap order is defined by the following parameters:
+
+<ParamField path="tokenA" type="IERC20" required>
+  One of the two tokens that can be perpetually swapped against one another
+</ParamField>
+
+<ParamField path="tokenB" type="IERC20" required>
+  The other of the two tokens that can be perpetually swapped against one another
+</ParamField>
+
+<ParamField path="validityBucketSeconds" type="uint32" required>
+  The width of the validity bucket in seconds. Orders are bucketed into time windows to ensure consistent `orderUid` values during the bucket period. Should be between 1-2 weeks.
+</ParamField>
+
+<ParamField path="halfSpreadBps" type="uint256" required>
+  The markup to parity (1:1 exchange rate) that is charged for each swap, specified in basis points. For example, 50 BPS = 0.5% markup.
+</ParamField>
+
+<ParamField path="appData" type="bytes32" required>
+  Arbitrary data that will be passed to the app when the order is settled
+</ParamField>
+
+## Function: getTradeableOrder
+
+```solidity
+function getTradeableOrder(
+    address owner,
+    address,
+    bytes32,
+    bytes calldata staticInput,
+    bytes calldata
+) public view override returns (GPv2Order.Data memory order)
+```
+
+Returns a tradeable order that sells whichever token the owner has more of.
+
+### Parameters
+
+- `owner`: The owner of the conditional order (holds the tokens)
+- `staticInput`: ABI-encoded `PerpetualStableSwap.Data` struct
+
+### Returns
+
+- `order`: A `GPv2Order.Data` struct representing the perpetual stable swap order
+
+### Behavior
+
+1. Decodes the `staticInput` into a `PerpetualStableSwap.Data` struct
+2. Checks the owner's balance of both `tokenA` and `tokenB`
+3. Converts both balances to a common unit (accounting for decimals)
+4. Determines which token has the higher balance
+5. Creates a sell order for the entire balance of the token with the higher amount
+6. Calculates the buy amount with the spread applied: `buyAmount = convertedAmount * (10000 + halfSpreadBps) / 10000`
+7. Sets the validity to a bucketed timestamp to ensure order stability
+8. Returns the order with `receiver` set to address(0), which refers to the owner (self)
+
+## Helper Functions
+
+### side
+
+```solidity
+function side(address owner, PerpetualStableSwap.Data memory data)
+    internal
+    view
+    returns (BuySellData memory buySellData)
+```
+
+Determines which side of the swap to execute based on token balances.
+
+### convertAmount
+
+```solidity
+function convertAmount(IERC20 srcToken, uint256 srcAmount, IERC20 destToken)
+    internal
+    view
+    returns (uint256 destAmount)
+```
+
+Converts an amount from one token's decimals to another token's decimals.
+
+## Error Conditions
+
+### OrderNotValid
+
+The order will revert with `OrderNotValid` in the following case:
+
+<ResponseField name="not funded" type="string">
+  **Error**: `"not funded"`
+  
+  **Cause**: The sell amount is 0, meaning the owner has no balance of the token to sell
+</ResponseField>
+
+## Example Usage
+
+```solidity
+PerpetualStableSwap.Data memory swapData = PerpetualStableSwap.Data({
+    tokenA: IERC20(0x...), // USDC (6 decimals)
+    tokenB: IERC20(0x...), // DAI (18 decimals)
+    validityBucketSeconds: 604800, // 1 week buckets
+    halfSpreadBps: 50, // 0.5% spread (0.25% each side)
+    appData: 0x...
+});
+
+bytes memory staticInput = abi.encode(swapData);
+```
+
+## Behavior Example
+
+Suppose the owner has:
+- 1000 USDC (6 decimals)
+- 500 DAI (18 decimals)
+
+1. Convert USDC to DAI units: `1000 * 10^12 = 1,000,000,000,000,000 DAI`
+2. Compare: 1,000,000,000,000,000 > 500 DAI
+3. Create order to sell 1000 USDC
+4. Calculate buy amount: `1000 * 10^12 * (10000 + 50) / 10000 = 1,005,000,000,000,000 DAI` (with 0.5% spread)
+
+The order will sell all 1000 USDC for at least 1,005 DAI.
+
+## Important Notes
+
+- **Self-Receiver**: The receiver is always set to address(0), which refers to the owner itself per the GPv2Order library
+- **Automatic Direction**: The contract automatically determines which token to sell based on balances
+- **Decimal Handling**: Automatically handles tokens with different decimals for true 1:1 parity
+- **Validity Buckets**: Orders are bucketed into time windows to prevent order collision and ensure consistent hashing
+- **Spread**: The `halfSpreadBps` is applied to the buy side, increasing the minimum amount received
+- **Non-Fillable**: Orders are not partially fillable (`partiallyFillable = false`)
+- **Zero Fees**: Perpetual stable swap orders use zero fees (fees are handled by the protocol)
+- **Collision Prevention**: Unless spread is 0, order collision is avoided as sell and buy amounts increase with each subsequent order
+
+## Validity Bucketing
+
+The `validityBucketSeconds` parameter ensures that:
+1. The same order is returned for queries made within the same bucket
+2. The `orderUid` remains constant during the bucket period
+3. Multiple queries don't spam the orderbook with different orders
+
+Recommended bucket size: 1-2 weeks (604800-1209600 seconds)

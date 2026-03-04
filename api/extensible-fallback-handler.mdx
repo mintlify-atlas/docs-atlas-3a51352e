@@ -1,0 +1,559 @@
+---
+title: 'ExtensibleFallbackHandler'
+description: 'Fallback handler for Safe that enables signature verification multiplexing'
+---
+
+The `ExtensibleFallbackHandler` is a Safe fallback handler that enables signature verification multiplexing through domain-specific verifiers. It works in conjunction with `ComposableCoW` to enable EIP-1271 signature validation for conditional orders.
+
+## Overview
+
+`ExtensibleFallbackHandler` extends the standard Safe fallback handler to support multiple signature verification methods based on the domain separator of the signed message. This allows a Safe to use different verification logic for different protocols.
+
+### Deployed Addresses
+
+| Network | Address |
+|---------|----------|
+| Ethereum Mainnet | [0x2f55e8b20D0B9FEFA187AA7d00B6Cbe563605bF5](https://etherscan.io/address/0x2f55e8b20D0B9FEFA187AA7d00B6Cbe563605bF5) |
+| Gnosis Chain | [0x2f55e8b20D0B9FEFA187AA7d00B6Cbe563605bF5](https://gnosisscan.io/address/0x2f55e8b20D0B9FEFA187AA7d00B6Cbe563605bF5) |
+| Arbitrum One | [0x2f55e8b20D0B9FEFA187AA7d00B6Cbe563605bF5](https://arbiscan.io/address/0x2f55e8b20D0B9FEFA187AA7d00B6Cbe563605bF5) |
+| Base | [0x2f55e8b20D0B9FEFA187AA7d00B6Cbe563605bF5](https://basescan.org/address/0x2f55e8b20D0B9FEFA187AA7d00B6Cbe563605bF5) |
+| Optimism | [0x2f55e8b20D0B9FEFA187AA7d00B6Cbe563605bF5](https://optimistic.etherscan.io/address/0x2f55e8b20D0B9FEFA187AA7d00B6Cbe563605bF5) |
+| Polygon | [0x2f55e8b20D0B9FEFA187AA7d00B6Cbe563605bF5](https://polygonscan.com/address/0x2f55e8b20D0B9FEFA187AA7d00B6Cbe563605bF5) |
+
+## How It Works
+
+### Architecture
+
+```
+┌─────────────────┐
+│  CoW Protocol   │
+│   Settlement    │
+└────────┬────────┘
+         │ isValidSignature()
+         v
+┌─────────────────┐
+│      Safe       │
+└────────┬────────┘
+         │ Fallback to handler
+         v
+┌──────────────────────────┐
+│ ExtensibleFallbackHandler│
+└────────┬─────────────────┘
+         │ Route by domainSeparator
+         v
+┌─────────────────┐
+│ ComposableCoW   │ (for GPv2Settlement.domainSeparator)
+│  or other       │
+│  verifiers      │
+└─────────────────┘
+```
+
+1. When CoW Protocol calls `isValidSignature` on a Safe
+2. The Safe forwards the call to its fallback handler
+3. `ExtensibleFallbackHandler` extracts the domain separator from the signature
+4. It routes the call to the appropriate domain verifier (e.g., `ComposableCoW`)
+5. The domain verifier validates the conditional order and returns the EIP-1271 magic value
+
+## Setup
+
+### Prerequisites
+
+Before using `ComposableCoW`, you must:
+
+1. Set the Safe's fallback handler to `ExtensibleFallbackHandler`
+2. Set `ComposableCoW` as the domain verifier for the CoW Protocol domain separator
+
+### Setting the Fallback Handler
+
+```solidity
+// From the Safe context
+safe.setFallbackHandler(EXTENSIBLE_FALLBACK_HANDLER);
+```
+
+Or via Safe transaction:
+
+```javascript
+import Safe from '@safe-global/safe-core-sdk'
+
+// Create Safe transaction to set fallback handler
+const tx = await safe.createTransaction({
+  safeTransactionData: {
+    to: safeAddress,
+    value: '0',
+    data: safe.getEncodedCall(
+      'setFallbackHandler',
+      [EXTENSIBLE_FALLBACK_HANDLER]
+    )
+  }
+})
+
+// Execute the transaction
+const txResponse = await safe.executeTransaction(tx)
+```
+
+### Setting the Domain Verifier
+
+After setting the fallback handler, configure `ComposableCoW` as the verifier for CoW Protocol:
+
+```solidity
+// From ExtensibleFallbackHandler
+ISignatureVerifierMuxer(safe).setDomainVerifier(
+    GPv2Settlement.domainSeparator(),
+    COMPOSABLE_COW_ADDRESS
+);
+```
+
+Or via Safe transaction:
+
+```javascript
+import { ethers } from 'ethers'
+
+// Get the CoW Protocol domain separator
+const cowSettlement = new ethers.Contract(
+  COW_SETTLEMENT_ADDRESS,
+  ['function domainSeparator() view returns (bytes32)'],
+  provider
+)
+const domainSeparator = await cowSettlement.domainSeparator()
+
+// Encode the call to setDomainVerifier
+const data = new ethers.Interface([
+  'function setDomainVerifier(bytes32 domainSeparator, address verifier)'
+]).encodeFunctionData('setDomainVerifier', [
+  domainSeparator,
+  COMPOSABLE_COW_ADDRESS
+])
+
+// Create and execute Safe transaction
+const tx = await safe.createTransaction({
+  safeTransactionData: {
+    to: safeAddress, // Call on the Safe itself (fallback handler receives it)
+    value: '0',
+    data: data
+  }
+})
+
+await safe.executeTransaction(tx)
+```
+
+## Key Interfaces
+
+### ISignatureVerifierMuxer
+
+The multiplexer interface for managing domain verifiers.
+
+```solidity
+interface ISignatureVerifierMuxer {
+    function setDomainVerifier(
+        bytes32 domainSeparator,
+        address verifier
+    ) external;
+    
+    function domainVerifiers(
+        address safe,
+        bytes32 domainSeparator
+    ) external view returns (address);
+}
+```
+
+### ISafeSignatureVerifier
+
+The interface that domain verifiers (like `ComposableCoW`) must implement.
+
+```solidity
+interface ISafeSignatureVerifier {
+    function isValidSafeSignature(
+        Safe safe,
+        address sender,
+        bytes32 _hash,
+        bytes32 _domainSeparator,
+        bytes32 typeHash,
+        bytes calldata encodeData,
+        bytes calldata payload
+    ) external view returns (bytes4 magic);
+}
+```
+
+## Domain Verifier Functions
+
+### setDomainVerifier
+
+Set or update the verifier for a specific domain separator.
+
+```solidity
+function setDomainVerifier(
+    bytes32 domainSeparator,
+    address verifier
+) external
+```
+
+<ParamField path="domainSeparator" type="bytes32" required>
+  The EIP-712 domain separator for which to set the verifier (e.g., CoW Protocol's domain separator)
+</ParamField>
+
+<ParamField path="verifier" type="address" required>
+  The address of the verifier contract that implements `ISafeSignatureVerifier` (e.g., `ComposableCoW`)
+</ParamField>
+
+<Note>
+  This function must be called in the context of the Safe (via Safe transaction or `execTransactionFromModule`).
+</Note>
+
+#### Example
+
+```solidity
+// Get CoW Protocol domain separator
+bytes32 cowDomainSeparator = GPv2Settlement(SETTLEMENT).domainSeparator();
+
+// Set ComposableCoW as the verifier for CoW Protocol orders
+ISignatureVerifierMuxer(safe).setDomainVerifier(
+    cowDomainSeparator,
+    address(composableCow)
+);
+```
+
+### domainVerifiers
+
+Query the current verifier for a domain separator.
+
+```solidity
+function domainVerifiers(
+    address safe,
+    bytes32 domainSeparator
+) external view returns (address)
+```
+
+<ParamField path="safe" type="address" required>
+  The Safe address to query
+</ParamField>
+
+<ParamField path="domainSeparator" type="bytes32" required>
+  The domain separator to look up
+</ParamField>
+
+<ResponseField name="return" type="address">
+  The address of the configured verifier, or `address(0)` if none is set
+</ResponseField>
+
+#### Example
+
+```solidity
+bytes32 cowDomainSeparator = GPv2Settlement(SETTLEMENT).domainSeparator();
+address verifier = ISignatureVerifierMuxer(safe).domainVerifiers(
+    address(safe),
+    cowDomainSeparator
+);
+
+if (verifier == address(composableCow)) {
+    // ComposableCoW is configured
+}
+```
+
+## EIP-1271 Signature Validation
+
+### isValidSignature
+
+Standard EIP-1271 function for signature validation.
+
+```solidity
+function isValidSignature(
+    bytes32 _hash,
+    bytes calldata signature
+) external view returns (bytes4)
+```
+
+<ParamField path="_hash" type="bytes32" required>
+  The hash of the data being signed
+</ParamField>
+
+<ParamField path="signature" type="bytes" required>
+  The signature data, which includes the domain separator and is routed to the appropriate verifier
+</ParamField>
+
+<ResponseField name="return" type="bytes4">
+  Returns `0x1626ba7e` (EIP-1271 magic value) if the signature is valid, otherwise reverts or returns `0xffffffff`
+</ResponseField>
+
+<Note>
+  This function is called by CoW Protocol during order settlement. The signature format includes routing information that directs the call to the correct domain verifier.
+</Note>
+
+### Signature Format
+
+For `ComposableCoW` orders, the signature format is:
+
+```solidity
+// For ExtensibleFallbackHandler + ComposableCoW
+bytes memory signature = abi.encodeWithSignature(
+    "safeSignature(bytes32,bytes32,bytes,bytes)",
+    domainSeparator,     // CoW Protocol domain separator
+    GPv2Order.TYPE_HASH, // GPv2Order type hash
+    abi.encode(order),   // Encoded order data
+    abi.encode(payload)  // Encoded PayloadStruct (proof, params, offchainInput)
+);
+```
+
+This signature format is automatically generated by `ComposableCoW.getTradeableOrderWithSignature()`.
+
+## Complete Setup Example
+
+Here's a complete setup flow for a Safe to use conditional orders:
+
+```solidity
+// SPDX-License-Identifier: GPL-3.0
+pragma solidity ^0.8.0;
+
+import {Safe} from "safe-contracts/Safe.sol";
+import {ISignatureVerifierMuxer} from "safe/handler/ExtensibleFallbackHandler.sol";
+import {ComposableCoW} from "composable-cow/ComposableCoW.sol";
+import {GPv2Settlement} from "cowprotocol/GPv2Settlement.sol";
+
+contract SafeConditionalOrderSetup {
+    Safe public immutable safe;
+    address public immutable extensibleFallbackHandler;
+    ComposableCoW public immutable composableCow;
+    GPv2Settlement public immutable settlement;
+
+    constructor(
+        Safe _safe,
+        address _extensibleFallbackHandler,
+        ComposableCoW _composableCow,
+        GPv2Settlement _settlement
+    ) {
+        safe = _safe;
+        extensibleFallbackHandler = _extensibleFallbackHandler;
+        composableCow = _composableCow;
+        settlement = _settlement;
+    }
+
+    /**
+     * Complete setup in a single Safe transaction via MultiSend
+     */
+    function setup() external {
+        // This function should be called via Safe.execTransaction with delegatecall
+        
+        // Step 1: Set the fallback handler
+        safe.setFallbackHandler(extensibleFallbackHandler);
+        
+        // Step 2: Set ComposableCoW as domain verifier for CoW Protocol
+        bytes32 cowDomainSeparator = settlement.domainSeparator();
+        ISignatureVerifierMuxer(address(safe)).setDomainVerifier(
+            cowDomainSeparator,
+            address(composableCow)
+        );
+    }
+}
+```
+
+### Using Safe Transaction Service
+
+```javascript
+import Safe, { EthersAdapter } from '@safe-global/safe-core-sdk'
+import { ethers } from 'ethers'
+
+// Initialize Safe SDK
+const ethAdapter = new EthersAdapter({ ethers, signerOrProvider: signer })
+const safe = await Safe.create({ ethAdapter, safeAddress })
+
+// Step 1: Set fallback handler
+const setFallbackTx = await safe.createTransaction({
+  safeTransactionData: {
+    to: safeAddress,
+    value: '0',
+    data: safe.getEncodedCall('setFallbackHandler', [
+      EXTENSIBLE_FALLBACK_HANDLER
+    ])
+  }
+})
+
+// Step 2: Set domain verifier
+const cowSettlement = new ethers.Contract(
+  COW_SETTLEMENT_ADDRESS,
+  ['function domainSeparator() view returns (bytes32)'],
+  provider
+)
+const domainSeparator = await cowSettlement.domainSeparator()
+
+const setVerifierTx = await safe.createTransaction({
+  safeTransactionData: {
+    to: safeAddress,
+    value: '0',
+    data: new ethers.Interface([
+      'function setDomainVerifier(bytes32,address)'
+    ]).encodeFunctionData('setDomainVerifier', [
+      domainSeparator,
+      COMPOSABLE_COW_ADDRESS
+    ])
+  }
+})
+
+// Batch both transactions using MultiSend (recommended)
+const multiSendTx = await safe.createTransaction({
+  safeTransactionData: [
+    setFallbackTx.data,
+    setVerifierTx.data
+  ]
+})
+
+// Sign and execute
+await safe.signTransaction(multiSendTx)
+await safe.executeTransaction(multiSendTx)
+```
+
+## Verification Flow
+
+When CoW Protocol attempts to settle a conditional order:
+
+1. **CoW Protocol calls `isValidSignature`**
+   ```solidity
+   safe.isValidSignature(orderHash, signature)
+   ```
+
+2. **Safe forwards to fallback handler**
+   ```solidity
+   // Safe delegates to ExtensibleFallbackHandler
+   ```
+
+3. **ExtensibleFallbackHandler extracts domain and routes**
+   ```solidity
+   // Decode the signature to extract domainSeparator
+   // Look up the verifier for this domain
+   address verifier = domainVerifiers[msg.sender][domainSeparator];
+   
+   // Call the domain-specific verifier
+   bytes4 magic = ISafeSignatureVerifier(verifier).isValidSafeSignature(
+       Safe(msg.sender),
+       tx.origin,
+       _hash,
+       domainSeparator,
+       typeHash,
+       encodeData,
+       payload
+   );
+   ```
+
+4. **ComposableCoW validates the conditional order**
+   ```solidity
+   // Check authorization (merkle proof or single order)
+   // Check swap guard
+   // Verify the order with the handler
+   // Return ERC1271.isValidSignature.selector if valid
+   ```
+
+5. **Success returns to CoW Protocol**
+   ```solidity
+   // If magic value is correct, settlement proceeds
+   ```
+
+## Multiple Domain Support
+
+The `ExtensibleFallbackHandler` can support multiple protocols simultaneously:
+
+```solidity
+// Configure for CoW Protocol
+ISignatureVerifierMuxer(safe).setDomainVerifier(
+    cowDomainSeparator,
+    address(composableCow)
+);
+
+// Configure for another protocol
+ISignatureVerifierMuxer(safe).setDomainVerifier(
+    otherProtocolDomainSeparator,
+    address(otherVerifier)
+);
+
+// Each protocol routes to its specific verifier
+```
+
+## Security Considerations
+
+### Access Control
+
+- Only the Safe itself (via transaction) can call `setDomainVerifier`
+- Domain verifiers have significant authority and should be carefully audited
+- Setting a malicious verifier for a domain could allow unauthorized order execution
+
+### Verifier Trust
+
+- The configured domain verifier (`ComposableCoW`) has the authority to approve orders on behalf of the Safe
+- Only set verifiers that you fully trust and understand
+- Verify the verifier contract address before configuration
+
+### Upgrading Verifiers
+
+```solidity
+// To change the verifier for a domain (e.g., upgrade ComposableCoW)
+ISignatureVerifierMuxer(safe).setDomainVerifier(
+    cowDomainSeparator,
+    address(newComposableCowVersion)
+);
+
+// To disable a verifier
+ISignatureVerifierMuxer(safe).setDomainVerifier(
+    cowDomainSeparator,
+    address(0)
+);
+```
+
+## Troubleshooting
+
+### Common Issues
+
+<AccordionGroup>
+  <Accordion title="Orders not settling: 'Invalid signature'">
+    Check that:
+    1. The Safe's fallback handler is set to `ExtensibleFallbackHandler`
+    2. `ComposableCoW` is configured as the domain verifier for CoW Protocol's domain separator
+    3. The conditional order is properly authorized (via `create()` or `setRoot()`)
+    
+    ```solidity
+    // Verify setup
+    address fallbackHandler = safe.getFallbackHandler();
+    address verifier = ISignatureVerifierMuxer(safe).domainVerifiers(
+        address(safe),
+        settlement.domainSeparator()
+    );
+    
+    require(fallbackHandler == EXTENSIBLE_FALLBACK_HANDLER, "Wrong handler");
+    require(verifier == address(composableCow), "Wrong verifier");
+    ```
+  </Accordion>
+
+  <Accordion title="Cannot call setDomainVerifier">
+    `setDomainVerifier` must be called through the Safe as a transaction, not directly:
+    
+    ```solidity
+    // Wrong: Direct call
+    extensibleFallbackHandler.setDomainVerifier(...);
+    
+    // Correct: Via Safe transaction
+    safe.execTransaction(
+        address(safe), // to
+        0, // value
+        abi.encodeWithSignature(
+            "setDomainVerifier(bytes32,address)",
+            domainSeparator,
+            verifier
+        ),
+        Enum.Operation.Call,
+        // ... other parameters
+    );
+    ```
+  </Accordion>
+
+  <Accordion title="Fallback handler setup fails">
+    Ensure you're using a compatible Safe version (v1.3.0 or later) and calling `setFallbackHandler` from the Safe context:
+    
+    ```solidity
+    // Via Safe transaction
+    safe.setFallbackHandler(EXTENSIBLE_FALLBACK_HANDLER);
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## See Also
+
+- [ComposableCoW](/api/composable-cow) - Main conditional order contract
+- [Safe Contracts](https://github.com/safe-global/safe-contracts) - Safe multisig implementation
+- [EIP-1271](https://eips.ethereum.org/EIPS/eip-1271) - Standard signature validation for contracts
+- [CoW Protocol Documentation](https://docs.cow.fi/) - CoW Protocol integration details
