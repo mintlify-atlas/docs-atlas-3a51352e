@@ -1,0 +1,120 @@
+{
+  "projectType": "infrastructure",
+  "projectName": "ComposableCoW",
+  "projectDescription": "Composable conditional orders for CoW Protocol enabling advanced trading strategies on EVM chains",
+  "theme": "aspen",
+  "primaryColor": "#675ff1",
+  "lightColor": "#4c4979",
+  "darkColor": "#040405",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "architecture"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/setup",
+              "guides/creating-orders",
+              "guides/managing-orders",
+              "guides/merkle-root-orders"
+            ]
+          },
+          {
+            "group": "Order Types",
+            "pages": [
+              "order-types/overview",
+              "order-types/twap",
+              "order-types/stop-loss",
+              "order-types/good-after-time",
+              "order-types/perpetual-stable-swap",
+              "order-types/trade-above-threshold"
+            ]
+          },
+          {
+            "group": "Advanced",
+            "pages": [
+              "advanced/swap-guards",
+              "advanced/value-factories",
+              "advanced/custom-orders"
+            ]
+          },
+          {
+            "group": "Deployment",
+            "pages": [
+              "deployment/networks",
+              "deployment/testing",
+              "deployment/deploying"
+            ]
+          },
+          {
+            "group": "Security",
+            "pages": [
+              "security/audits",
+              "security/best-practices"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Core Contracts",
+            "pages": [
+              "api/composable-cow",
+              "api/extensible-fallback-handler",
+              "api/base-conditional-order"
+            ]
+          },
+          {
+            "group": "Order Types",
+            "pages": [
+              "api/orders/twap",
+              "api/orders/stop-loss",
+              "api/orders/good-after-time",
+              "api/orders/perpetual-stable-swap",
+              "api/orders/trade-above-threshold"
+            ]
+          },
+          {
+            "group": "Interfaces",
+            "pages": [
+              "api/interfaces/iconditional-order",
+              "api/interfaces/iswap-guard",
+              "api/interfaces/ivalue-factory"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Time-weighted average price (TWAP) orders",
+    "Stop-loss and limit orders with oracle integration",
+    "Merkle-tree based order batching",
+    "Safe wallet integration via ExtensibleFallbackHandler",
+    "Multi-chain deployment across 10+ EVM networks",
+    "Composable order framework for custom strategies"
+  ],
+  "publicApiSurface": [
+    "ComposableCoW.create()",
+    "ComposableCoW.remove()",
+    "ComposableCoW.setRoot()",
+    "ComposableCoW.getTradeableOrderWithSignature()",
+    "TWAP.getTradeableOrder()",
+    "StopLoss.getTradeableOrder()",
+    "GoodAfterTime.getTradeableOrder()",
+    "PerpetualStableSwap.getTradeableOrder()",
+    "TradeAboveThreshold.getTradeableOrder()",
+    "IConditionalOrder.verify()"
+  ]
+}
